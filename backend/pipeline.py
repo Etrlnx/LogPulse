@@ -3,13 +3,18 @@ The LogPulse agent graph (LangGraph).
 
   scout ──> baseline ──┬─> detect (error_spike)   ─┐
                        ├─> detect (metric_shift)  ─┤
-                       ├─> ...one per detector...  ─┼─> triage ──> END
-                       └─> detect (sequence)      ─┘
+                       ├─> ...one per detector...  ─┼─> triage ──> annotate ──> brief ──> verify ──> END
+                       └─> detect (sequence)      ─┘                              ^           │
+                                                                                  └─ retry ───┘
 
 - scout     (I Scout)         raw logs -> canonical Parquet + templates (skipped if cached)
 - baseline  (II Cartographer) per-window baselines and mined metrics
 - detect    (III Sentinel)    one parallel branch per detector, fanned out with Send
-- triage    (III Sentinel)    rank, corroborate, score against labels, persist
+- triage    (III Sentinel)    rank, corroborate, find early signals, score against labels
+- annotate  (II Cartographer) LLM gives each important template a meaning (cached)
+- brief     (III Sentinel)    LLM writes a briefing in which every statement cites evidence ids
+- verify    (Verifier)        deterministic check of every citation and number; failures go
+                              back to brief once with the reasons, then are dropped
 
 Heavy work runs in worker threads so the API stays responsive. Every step
 publishes start/end events with real durations to the event bus. A
@@ -28,7 +33,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from . import baseline, events, ingest, sentinel
+from . import baseline, brief, cartographer, events, ingest, llm, sentinel
 from .config import DATASETS
 
 AGENTS = {
@@ -36,7 +41,12 @@ AGENTS = {
     "baseline": ("II", "Cartographer"),
     "detect": ("III", "Sentinel"),
     "triage": ("III", "Sentinel"),
+    "annotate": ("II", "Cartographer"),
+    "brief": ("III", "Sentinel"),
+    "verify": ("—", "Verifier"),
 }
+
+MAX_BRIEF_ROUNDS = 2
 
 
 class RunState(TypedDict, total=False):
@@ -47,6 +57,14 @@ class RunState(TypedDict, total=False):
     profile: dict
     candidates: Annotated[list, operator.add]  # each detector branch appends
     triage: dict
+    annotate: dict
+    pack: dict
+    valid_ids: list
+    draft: dict
+    draft_meta: dict
+    verify_report: dict
+    brief_round: int
+    brief: dict
 
 
 async def _emit(kind: str, node: str, state: dict, **extra) -> None:
@@ -123,6 +141,78 @@ async def triage(state: RunState) -> dict:
     return {"triage": res}
 
 
+async def annotate(state: RunState) -> dict:
+    ds = state["dataset"]
+    await _emit("agent_start", "annotate", state)
+    t0 = time.monotonic()
+
+    async def on_call(info: dict) -> None:
+        await _emit("llm_call", "annotate", state, **info)
+
+    try:
+        res = await cartographer.annotate(ds, on_call=on_call)
+    except Exception as e:  # the run continues without annotations, visibly
+        await _emit("agent_fail", "annotate", state, error=f"{type(e).__name__}: {e}"[:300],
+                    ms=round((time.monotonic() - t0) * 1000))
+        return {"annotate": {"error": str(e)[:300]}}
+    msg = (f"{res['annotated']} templates explained "
+           f"({res['from_cache']} from cache, {res['llm_calls']} model calls)")
+    if res["failures"]:
+        msg += f"; {len(res['failures'])} call(s) failed"
+    await _emit("agent_end", "annotate", state, ms=round((time.monotonic() - t0) * 1000), summary=msg)
+    return {"annotate": res}
+
+
+async def write_brief(state: RunState) -> dict:
+    ds = state["dataset"]
+    rnd = state.get("brief_round", 0) + 1
+    await _emit("agent_start", "brief", state, round=rnd)
+    t0 = time.monotonic()
+    if rnd == 1:
+        pack, valid = await asyncio.to_thread(brief.evidence_pack, ds)
+    else:
+        pack, valid = state["pack"], set(state["valid_ids"])
+    feedback = brief.feedback_prompt(state["verify_report"]) if rnd > 1 else None
+    try:
+        r = await brief.draft_brief(ds, pack, feedback)
+    except llm.LLMError as e:
+        await _emit("agent_fail", "brief", state, error=str(e)[:300], round=rnd,
+                    ms=round((time.monotonic() - t0) * 1000))
+        return {"brief_round": rnd, "pack": pack, "valid_ids": sorted(valid),
+                "draft": {"headline": "", "findings": [], "early_signals": [], "watch": []},
+                "draft_meta": {"error": str(e)[:300]}}
+    await _emit("llm_call", "brief", state, ok=True, ms=r.latency_ms, tokens_in=r.tokens_in,
+                tokens_out=r.tokens_out, round=rnd)
+    await _emit("agent_end", "brief", state, ms=round((time.monotonic() - t0) * 1000), round=rnd,
+                summary=f"Draft {rnd}: {len(r.data.get('findings', []))} findings, "
+                        f"{len(r.data.get('early_signals', []))} early signals")
+    return {"brief_round": rnd, "pack": pack, "valid_ids": sorted(valid), "draft": r.data,
+            "draft_meta": {"model": r.model, "ms": r.latency_ms, "tokens_in": r.tokens_in,
+                           "tokens_out": r.tokens_out}}
+
+
+async def verify_brief(state: RunState) -> dict:
+    await _emit("agent_start", "verify", state, round=state["brief_round"])
+    draft = state["draft"]
+    report = brief.verify(draft, state["pack"], set(state["valid_ids"]))
+    await _emit("agent_end", "verify", state, ms=0, round=state["brief_round"],
+                summary=f"{report['passed']}/{report['checked']} statements verified",
+                problems=report["problems"][:6])
+    out = {"verify_report": report, "draft": draft}
+    failed = bool(state.get("draft_meta", {}).get("error"))
+    done = (not report["problems"] and not failed) or state["brief_round"] >= MAX_BRIEF_ROUNDS
+    if done:
+        out["brief"] = await asyncio.to_thread(
+            brief.finalize, state["dataset"], draft, report, state["brief_round"], state.get("draft_meta", {}))
+    return out
+
+
+def after_verify(state: RunState) -> str:
+    if state.get("brief"):
+        return "done"
+    return "retry"
+
+
 # ---------------------------------------------------------------- graph
 
 def build_graph():
@@ -131,11 +221,17 @@ def build_graph():
     g.add_node("baseline", build_baseline)
     g.add_node("detect", detect)
     g.add_node("triage", triage)
+    g.add_node("annotate", annotate)
+    g.add_node("brief", write_brief)
+    g.add_node("verify", verify_brief)
     g.add_edge(START, "scout")
     g.add_edge("scout", "baseline")
     g.add_conditional_edges("baseline", fan_out, ["detect"])
     g.add_edge("detect", "triage")
-    g.add_edge("triage", END)
+    g.add_edge("triage", "annotate")
+    g.add_edge("annotate", "brief")
+    g.add_edge("brief", "verify")
+    g.add_conditional_edges("verify", after_verify, {"retry": "brief", "done": END})
     return g.compile(checkpointer=InMemorySaver())
 
 
@@ -143,7 +239,8 @@ GRAPH = build_graph()
 
 TOPOLOGY = {
     "nodes": [{"id": k, "numeral": v[0], "agent": v[1]} for k, v in AGENTS.items()],
-    "edges": [["scout", "baseline"], ["baseline", "detect"], ["detect", "triage"]],
+    "edges": [["scout", "baseline"], ["baseline", "detect"], ["detect", "triage"], ["triage", "annotate"],
+              ["annotate", "brief"], ["brief", "verify"], ["verify", "brief"]],
     "fan_out": {"detect": list(sentinel.DETECTORS)},
 }
 
@@ -180,10 +277,11 @@ if __name__ == "__main__":
                 ev = await asyncio.wait_for(q.get(), timeout=0.5)
             except asyncio.TimeoutError:
                 continue
-            if ev["type"] in ("agent_end", "agent_fail", "run_end", "run_fail"):
+            if ev["type"] in ("agent_end", "agent_fail", "run_end", "run_fail", "llm_call"):
                 tag = f"{ev.get('numeral', '')} {ev.get('agent', '')}".strip()
                 print(f"[{ev['hash']}] {ev['type']:<11} {tag:<16} {ev.get('ms', '')}ms  "
-                      f"{ev.get('summary') or ev.get('error') or ''}", flush=True)
+                      f"{ev.get('summary') or ev.get('error') or ''}"
+                      f"{' tokens ' + str(ev.get('tokens_out')) if ev['type'] == 'llm_call' else ''}", flush=True)
         task.result()
 
     asyncio.run(_main(sys.argv[1] if len(sys.argv) > 1 else "openstack"))

@@ -27,7 +27,7 @@ DATASETS: dict[str, dict] = {
         "description": (
             "OpenStack Nova service logs from a test cloud. Services: nova-api "
             "(REST requests with latency), nova-compute (VM lifecycle on hypervisors) "
-            "and nova-scheduler. Failures were injected into a few VM instances."
+            "and nova-scheduler."
         ),
     },
     "bgl": {

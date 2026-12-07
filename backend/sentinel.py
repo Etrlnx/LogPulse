@@ -122,6 +122,14 @@ def _candidate(d, det: str, title: str, s: int, e: int, peak: int, value, baseli
     }
     if extra:
         c.update(extra)
+    # a metric anomaly's first piece of evidence is the message the metric comes from
+    mid = c.get("metric")
+    if isinstance(mid, str) and mid.startswith("M"):
+        m = next((x for x in d["metrics"] if x["id"] == mid), None)
+        if m:
+            others = [t for t in c["templates"] if t["id"] != m["template_id"]][:3]
+            c["templates"] = [{"id": int(m["template_id"]), "n": None, "baseline_per_window": None,
+                               "template": m["template"][:240], "source_of_metric": True}] + others
     return c
 
 
@@ -444,6 +452,16 @@ def run_detector(ds: str, name: str) -> list[dict]:
 
 # ---------------------------------------------------------------- triage + scoring
 
+def _human(seconds: float) -> str:
+    s = int(seconds)
+    if s < 3600:
+        return f"{s // 60} min"
+    if s < 86400:
+        h = s / 3600
+        return f"{h:.0f} h" if h >= 10 or h == int(h) else f"{h:.1f} h"
+    return f"{s / 86400:.1f} days"
+
+
 def _prf(tp: int, fp: int, fn: int) -> dict:
     p = tp / (tp + fp) if tp + fp else None
     r = tp / (tp + fn) if tp + fn else None
@@ -538,6 +556,21 @@ def triage(ds: str, candidates: list[dict], horizon_windows: int = 12) -> dict:
     for i, c in enumerate(ranked):
         c["id"] = f"A-{i + 1:04d}"
 
+    # Early signals, label-blind: an anomaly that ends shortly BEFORE a high-severity
+    # anomaly starts. The lead time is what an operator would have had.
+    highs = [c for c in ranked if c["severity"] == "high"]
+    for c in ranked:
+        pre = []
+        for o in highs:
+            gap = o["i_start"] - c["i_end"]
+            if o is c or not (1 <= gap <= horizon_windows):
+                continue
+            if c["detector"] == o["detector"] and c["severity"] == "high":
+                continue  # same signal continuing, not a precursor
+            pre.append({"id": o["id"], "lead_s": int(gap * wsec), "lead": _human(gap * wsec),
+                        "what": o["title"]})
+        c["precedes"] = sorted(pre, key=lambda p: p["lead_s"])[:3]
+
     # window-level scoring per detector and overall
     def score(flags: np.ndarray) -> dict:
         tp = int((flags & lab).sum())
@@ -566,7 +599,8 @@ def triage(ds: str, candidates: list[dict], horizon_windows: int = 12) -> dict:
         "windows": n,
         "overall": score(union),
         "detectors": per_det,
-        "early_signals": int(sum(1 for c in ranked if c["truth"]["lead_to_label_s"])),
+        "early_signals": int(sum(1 for c in ranked if c["precedes"])),
+        "early_signals_before_labels": int(sum(1 for c in ranked if c["truth"]["lead_to_label_s"])),
         "note": "Labels are joined after detection for scoring only; no detector reads them.",
     }
     evaluation["window_level"] = {"overall": evaluation.pop("overall"), "detectors": evaluation.pop("detectors")}
