@@ -120,6 +120,12 @@ a { color: inherit; text-underline-offset: 0.22em; text-decoration-thickness: 1p
 @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 .pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
 
+/* graticule behind bars and meters: a quarter grid */
+.bar-grid {
+  background-image: linear-gradient(to right, var(--color-grid) 1px, transparent 1px);
+  background-size: 25% 100%;
+}
+
 /* a handoff in flight: dashes travel along the edge */
 @keyframes edge-flow { to { stroke-dashoffset: -22; } }
 .edge-flow { animation: edge-flow 0.9s linear infinite; }

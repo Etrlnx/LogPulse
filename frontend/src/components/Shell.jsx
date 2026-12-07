@@ -1,11 +1,12 @@
 import clsx from 'clsx'
-import { Activity, FileText, LayoutDashboard, Radio, ScrollText, ShieldCheck } from 'lucide-react'
+import { Activity, ChartColumn, FileText, LayoutDashboard, Radio, ScrollText, ShieldCheck } from 'lucide-react'
 import { Wordmark } from './ui'
 import { useStore } from '../store/useStore'
 import { fmtInt } from '../lib/hooks'
 
 export const NAV = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'analysis', label: 'Analysis', icon: ChartColumn },
   { id: 'live', label: 'Live run', icon: Radio },
   { id: 'anomalies', label: 'Anomalies', icon: Activity, soon: true },
   { id: 'templates', label: 'Templates', icon: FileText, soon: true },

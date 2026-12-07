@@ -70,6 +70,8 @@ The home page tells the story on a 3D "log terrain" built from a real dataset (t
 
 The dashboard is a live view of the event stream: the verified briefing with citation chips that link to their evidence, the scoreboard against labels, and a Live run screen that shows which agent is working, every handoff and decision, the model's output token by token, token use and cost, and a button to stop the run.
 
+The Analysis screen draws every metric for a dataset from the saved run: the log trace with found anomalies against labels, a scoreboard (recall, precision, F1), per-detector performance, a component x time heatmap, anomalies by detector and severity, early-signal lead times, anomaly strength over time, the most frequent templates with the model's meanings, and metrics mined from log text. Charts are hand-drawn SVG with hover readouts.
+
 If port 8000 is taken, run the API on another port and point the dashboard at it: `LOGPULSE_API=http://127.0.0.1:8001 npx vite`.
 
 ## API

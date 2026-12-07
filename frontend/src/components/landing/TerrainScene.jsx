@@ -13,8 +13,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Canvas, useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 
-export const CH = (i) => 0.1 + i * 0.172 // where chapter i begins, as scroll progress
-export const CHAPTER_COUNT = 5
+import { CH, CHAPTER_COUNT } from './chapters'
+export { CH, CHAPTER_COUNT }
 
 const CELL_X = 0.17
 const BAR_X = 0.12

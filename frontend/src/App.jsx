@@ -7,8 +7,9 @@ import { useStore } from './store/useStore'
 import Overview from './views/Overview'
 import LiveRun from './views/LiveRun'
 import Landing from './views/Landing'
+import Analysis from './views/Analysis'
 
-const VIEWS = { overview: Overview, live: LiveRun }
+const VIEWS = { overview: Overview, analysis: Analysis, live: LiveRun }
 
 export default function App() {
   const { ds, view } = useRoute()
