@@ -54,7 +54,7 @@ SYSTEM = (
     "operationally); 1 or 2 early signals (anomalies that come BEFORE larger ones, listed in "
     "'precedes', which may warn of trouble ahead); and up to 3 components or message types to watch. "
     "Rules: every finding and early signal must cite the ids it relies on (A-xxxx for anomalies, "
-    "T<n> for message templates, M<n> for metrics) in its cites list. Only use numbers that appear in "
+    "I-xxx for incidents, T<n> for message templates, M<n> for metrics) in its cites list. Only use numbers that appear in "
     "the evidence pack, copied exactly. Do not speculate beyond the evidence. Plain language, at most "
     "25 words per item."
 )
@@ -81,6 +81,8 @@ def evidence_pack(ds: str) -> tuple[dict, set[str]]:
         return {"id": f"T{tid}", "meaning": a.get("meaning"), "severity": a.get("severity"),
                 "failure_signal": a.get("failure_signal")}
 
+    # only what survived the Skeptic reaches the briefing
+    anomalies = [a for a in anomalies if a.get("skeptic", {}).get("verdict", "upheld") == "upheld"]
     top = anomalies[:TOP_ANOMALIES]
     # include anything the top anomalies point to as an early signal
     ids = {a["id"] for a in top}
@@ -118,6 +120,9 @@ def evidence_pack(ds: str) -> tuple[dict, set[str]]:
             valid.add(a["metric"])
         if a.get("session_count"):
             item["sessions_affected"] = a["session_count"]
+        if a.get("incident"):
+            item["incident"] = a["incident"]
+            valid.add(a["incident"])
         items.append(item)
 
     pack = {
@@ -154,7 +159,7 @@ def verify(draft: dict, pack: dict, valid: set[str]) -> dict:
             cites = [c.strip() for c in item.get("cites", []) if isinstance(c, str)]
             bad = [c for c in cites if c not in valid]
             text = item.get("text", "")
-            nums = {n for n in _numbers_in(re.sub(r"\b(?:A-\d{4}|[TM]\d+)\b", "", text))
+            nums = {n for n in _numbers_in(re.sub(r"\b(?:A-\d{4}|I-\d{3}|[TM]\d+)\b", "", text))
                     if n not in id_digits}
             unknown = sorted(n for n in nums if n not in known_nums and n.lstrip("0") not in known_nums)
             ok_cites = [c for c in cites if c in valid]
@@ -211,6 +216,8 @@ def render_pack(pack: dict) -> str:
             line += f", metric {a['metric']['id']} '{a['metric']['name']}'"
         if a["corroborated_by"]:
             line += f", also seen by {', '.join(a['corroborated_by'])}"
+        if a.get("incident"):
+            line += f", part of incident {a['incident']}"
         out.append(line)
         for t in a["templates"][:2]:
             sig = t.get("failure_signal")

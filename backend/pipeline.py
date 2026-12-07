@@ -3,15 +3,19 @@ The LogPulse agent graph (LangGraph).
 
   scout ──> baseline ──┬─> detect (error_spike)   ─┐
                        ├─> detect (metric_shift)  ─┤
-                       ├─> ...one per detector...  ─┼─> triage ──> annotate ──> brief ──> verify ──> END
-                       └─> detect (sequence)      ─┘                              ^           │
-                                                                                  └─ retry ───┘
+                       ├─> ...one per detector...  ─┼─> triage ──> annotate ──> skeptic ──> correlate ──┐
+                       └─> detect (sequence)      ─┘                                                   │
+                                                          END <── verify <── brief <───────────────────┘
+                                                                    │          ^
+                                                                    └─ retry ──┘
 
 - scout     (I Scout)         raw logs -> canonical Parquet + templates (skipped if cached)
 - baseline  (II Cartographer) per-window baselines and mined metrics
 - detect    (III Sentinel)    one parallel branch per detector, fanned out with Send
 - triage    (III Sentinel)    rank, corroborate, find early signals, score against labels
 - annotate  (II Cartographer) LLM gives each important template a meaning (cached)
+- skeptic   (IV Skeptic)      argues each anomaly is benign; dismissed ones are demoted, not deleted
+- correlate (V Correlator)    groups upheld anomalies into incidents and names the root cause
 - brief     (III Sentinel)    LLM writes a briefing in which every statement cites evidence ids
 - verify    (Verifier)        deterministic check of every citation and number; failures go
                               back to brief once with the reasons, then are dropped
@@ -38,7 +42,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from . import baseline, brief, cartographer, events, ingest, llm, sentinel
+from . import baseline, brief, cartographer, correlator, events, ingest, llm, sentinel, skeptic
 from .config import DATASETS
 
 AGENTS = {
@@ -47,6 +51,8 @@ AGENTS = {
     "detect": ("III", "Sentinel"),
     "triage": ("III", "Sentinel"),
     "annotate": ("II", "Cartographer"),
+    "skeptic": ("IV", "Skeptic"),
+    "correlate": ("V", "Correlator"),
     "brief": ("III", "Sentinel"),
     "verify": ("—", "Verifier"),
 }
@@ -63,6 +69,8 @@ class RunState(TypedDict, total=False):
     candidates: Annotated[list, operator.add]  # each detector branch appends
     triage: dict
     annotate: dict
+    skeptic: dict
+    correlate: dict
     pack: dict
     valid_ids: list
     draft: dict
@@ -215,9 +223,38 @@ async def annotate(state: RunState) -> dict:
     await _decide("annotate", state, "cache" if not res["llm_calls"] else "asked model",
                   f"{res['from_cache']} meanings reused from cache, "
                   f"{res['annotated'] - res['from_cache']} written by the model")
-    await _handoff(state, "annotate", "brief",
-                   f"Evidence pack: top anomalies with {res['annotated']} template meanings")
+    await _handoff(state, "annotate", "skeptic",
+                   f"{res['annotated']} template meanings; every anomaly to be challenged")
     return {"annotate": res}
+
+
+async def challenge(state: RunState) -> dict:
+    ds = state["dataset"]
+    res = await _step("skeptic", state, lambda: skeptic.review(ds),
+                      lambda r: f"{r['upheld']} upheld, {r['dismissed']} dismissed as benign")
+    args = {k: v for k, v in res["by_argument"].items() if v}
+    why = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in args.items()) or "no benign explanation held"
+    await _decide("skeptic", state, "dismissed" if res["dismissed"] else "upheld all",
+                  f"{res['dismissed']} of {res['reviewed']} anomalies argued benign ({why}); "
+                  f"they stay visible but do not become incidents")
+    ev = res.get("evaluation")
+    if ev and ev.get("real_share_dismissed") is not None:
+        await _decide("skeptic", state, "checked",
+                      f"Scored after the fact: {ev['real_share_dismissed']:.0%} of dismissed vs "
+                      f"{ev['real_share_upheld']:.0%} of upheld anomalies touched a labelled problem")
+    await _handoff(state, "skeptic", "correlate", f"{res['upheld']} upheld anomalies to group")
+    return {"skeptic": {k: v for k, v in res.items() if k != "evaluation"}}
+
+
+async def correlate(state: RunState) -> dict:
+    ds = state["dataset"]
+    res = await _step("correlate", state, lambda: correlator.correlate(ds),
+                      lambda r: f"{r['from_anomalies']} anomalies grouped into {r['incidents']} incidents")
+    await _decide("correlate", state, "grouped",
+                  f"{res['multi']} incidents link several anomalies (largest {res['largest']}); "
+                  f"{res['with_lead']} start with an early signal before the main failure")
+    await _handoff(state, "correlate", "brief", f"{res['incidents']} incidents with root causes; write the briefing")
+    return {"correlate": res}
 
 
 async def write_brief(state: RunState) -> dict:
@@ -291,6 +328,8 @@ def build_graph():
     g.add_node("detect", detect)
     g.add_node("triage", triage)
     g.add_node("annotate", annotate)
+    g.add_node("skeptic", challenge)
+    g.add_node("correlate", correlate)
     g.add_node("brief", write_brief)
     g.add_node("verify", verify_brief)
     g.add_edge(START, "scout")
@@ -298,7 +337,9 @@ def build_graph():
     g.add_conditional_edges("baseline", fan_out, ["detect"])
     g.add_edge("detect", "triage")
     g.add_edge("triage", "annotate")
-    g.add_edge("annotate", "brief")
+    g.add_edge("annotate", "skeptic")
+    g.add_edge("skeptic", "correlate")
+    g.add_edge("correlate", "brief")
     g.add_edge("brief", "verify")
     g.add_conditional_edges("verify", after_verify, {"retry": "brief", "done": END})
     return g.compile(checkpointer=InMemorySaver())
@@ -309,7 +350,7 @@ GRAPH = build_graph()
 TOPOLOGY = {
     "nodes": [{"id": k, "numeral": v[0], "agent": v[1]} for k, v in AGENTS.items()],
     "edges": [["scout", "baseline"], ["baseline", "detect"], ["detect", "triage"], ["triage", "annotate"],
-              ["annotate", "brief"], ["brief", "verify"], ["verify", "brief"]],
+              ["annotate", "skeptic"], ["skeptic", "correlate"], ["correlate", "brief"], ["brief", "verify"], ["verify", "brief"]],
     "fan_out": {"detect": list(sentinel.DETECTORS)},
 }
 

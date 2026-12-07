@@ -113,6 +113,8 @@ const STAGES = [
   ['III', 'Sentinel', 'detect', 'Eight detectors in parallel'],
   ['III', 'Sentinel', 'triage', 'Rank, corroborate, find early signals'],
   ['II', 'Cartographer', 'annotate', 'Explain templates with the model'],
+  ['IV', 'Skeptic', 'skeptic', 'Argue each anomaly is benign; demote the weak ones'],
+  ['V', 'Correlator', 'correlate', 'Group anomalies into incidents, find the root cause'],
   ['III', 'Sentinel', 'brief', 'Write the briefing with citations'],
   ['—', 'Verifier', 'verify', 'Check every citation and number'],
 ]

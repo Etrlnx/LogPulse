@@ -100,6 +100,7 @@ If port 8000 is taken, run the API on another port and point the dashboard at it
 | `GET /api/datasets/{ds}/anomalies[/{id}]` | Ranked anomalies; one anomaly with its raw evidence lines |
 | `GET /api/datasets/{ds}/brief` | The verified Sentinel briefing |
 | `GET /api/datasets/{ds}/terrain` | Time x component log-volume grid with anomalies and early-signal links (home page) |
+| `GET /api/datasets/{ds}/incidents` | Incidents from the Correlator: grouped anomalies, root cause, chain, lead time |
 | `GET /api/datasets/{ds}/evaluation` | Scores against labels (per instance, block or alert episode) |
 | `GET /api/datasets/{ds}/lines` | Raw log lines by id, time range, template or session |
 | `GET /api/audit` | Hash-chained event ledger and a chain check |

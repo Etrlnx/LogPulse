@@ -115,6 +115,92 @@ function LeadTimes({ anomalies }) {
   )
 }
 
+const ARGS = {
+  busier_not_sicker: ['Busier, not sicker', 'more lines, same error share'],
+  routine_messages: ['Routine messages', 'never errors, no failure signal'],
+  routine_schedule: ['Looks scheduled', 'same hour on several days'],
+  lone_weak: ['Weak and alone', 'low z, one detector'],
+}
+
+function SkepticVerdicts({ e, anomalies }) {
+  const sk = e?.skeptic
+  const counts = useMemo(() => {
+    const c = { upheld: 0, dismissed: 0 }
+    const args = {}
+    for (const a of anomalies) {
+      const v = a.skeptic?.verdict
+      if (!v) continue
+      c[v]++
+      for (const k of a.skeptic.arguments || []) args[k] = (args[k] || 0) + 1
+    }
+    return { ...c, args }
+  }, [anomalies])
+  if (!counts.upheld && !counts.dismissed) return <Empty title="Not reviewed yet">Run the agents to let the Skeptic challenge each anomaly.</Empty>
+  const rows = Object.entries(ARGS).map(([k, [name, sub]]) => ({ name, sub, value: counts.args[k] || 0, color: INK.amber }))
+  return (
+    <div className="px-5 py-5 flex flex-col gap-5">
+      <SplitBar parts={[
+        { label: 'Upheld', value: counts.upheld, color: INK.ink },
+        { label: 'Dismissed as benign', value: counts.dismissed, color: INK.amber },
+      ]} />
+      <BarList rows={rows} labelWidth={170} />
+      {sk && sk.real_share_dismissed != null && (
+        <div className="grid grid-cols-2 gap-4">
+          <Meter label="Upheld that were real" value={sk.real_share_upheld} color={INK.signal} note="touched a labelled problem" />
+          <Meter label="Dismissed that were real" value={sk.real_share_dismissed} color={INK.amber} note="lower is a better Skeptic" />
+        </div>
+      )}
+      {sk?.incidents_after && sk?.incidents_before && (
+        <p className="flex gap-2 text-[11.5px] leading-snug text-truth">
+          <CircleAlert size={14} className="flex-none mt-px" />
+          On the timeline: precision {Math.round(sk.incidents_before.precision * 100)}% before the Skeptic,
+          {' '}{Math.round(sk.incidents_after.precision * 100)}% after; episodes caught {sk.incidents_before.caught} → {sk.incidents_after.caught}.
+          Dismissed anomalies stay visible, they just do not become incidents.
+        </p>
+      )}
+    </div>
+  )
+}
+
+function Incidents({ ds }) {
+  const { data } = useData(`/datasets/${ds}/incidents?limit=6`)
+  const items = data?.items || []
+  if (!items.length) return <Empty title="No incidents yet">Run the agents; the Correlator groups upheld anomalies into incidents.</Empty>
+  return (
+    <ol className="divide-y divide-rule">
+      {items.map((inc) => {
+        const span = Math.max(1, ...inc.chain.map((c) => c.offset_s))
+        return (
+          <li key={inc.id} className="px-5 py-3.5 grid gap-x-5 gap-y-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] items-center">
+            <div className="min-w-0">
+              <p className="flex items-center gap-2 text-[13px]">
+                <span className="num text-[11px] text-ink-3">{inc.id}</span>
+                <span className="w-2 h-2 rounded-full flex-none" style={{ background: SEV_COLOR[inc.severity] }} />
+                <span className="font-medium truncate">{inc.title}</span>
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-ink-3 truncate">
+                Root: <span className="text-ink-2">{inc.root.component || '—'}</span> · {inc.root.title}
+                {inc.lead_s ? <> · <span className="text-amber-ink">warned {human(inc.lead_s)} ahead</span></> : null}
+              </p>
+            </div>
+            <div className="relative h-7" title={inc.links.join(' · ')}>
+              <div className="absolute inset-x-0 top-1/2 h-px bg-rule" />
+              {inc.chain.map((c, i) => (
+                <motion.span key={c.id} title={`${c.id} · ${c.title} · +${human(c.offset_s)}`}
+                  className="absolute top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full border border-sheet"
+                  style={{ left: `calc(${(c.offset_s / span) * 100}% - 5px)`, background: SEV_COLOR[c.severity] }}
+                  initial={{ scale: 0 }} whileInView={{ scale: 1 }} viewport={{ once: true }}
+                  transition={{ duration: 0.35, ease: EASE, delay: i * 0.04 }} />
+              ))}
+              <span className="absolute right-0 -bottom-1.5 text-[10px] text-ink-3 num">{inc.anomalies.length} · {human(span)}</span>
+            </div>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
 function TopTemplates({ templates }) {
   const rows = useMemo(() => [...templates].sort((a, b) => b.count - a.count).slice(0, 12).map((t) => {
     const other = Math.max(0, t.count - t.n_error - t.n_warn)
@@ -135,7 +221,7 @@ function MinedMetrics({ ds, windows, anomalies }) {
   const byId = Object.fromEntries((metrics || []).map((m) => [m.id, m]))
   return (
     <Card>
-      <CardHead fig="Fig. 9" title="Metrics mined from log text"
+      <CardHead fig="Fig. 11" title="Metrics mined from log text"
         note="Numbers hidden inside log messages, turned into time series by the Cartographer. Shaded spans are metric anomalies." />
       <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5 px-5 py-5">
         {keys.map((id) => {
@@ -223,7 +309,7 @@ export default function Analysis({ ds }) {
         </Card></Fig>
         <Fig delay={0.06}><Card className="h-full">
           <CardHead fig="Fig. 3" title="Detector performance" note="How many windows or sessions each detector flagged, and how often it was right."
-            right={<Legend items={[["per window", INK.ink], [e?.sessions?.unit ? `per ${e.sessions.unit}` : "per session", INK.signal]]} />} />
+            right={<Legend items={[["per window", INK.ink], ...(e?.sessions?.unit ? [[`per ${e.sessions.unit}`, INK.signal]] : [])]} />} />
           <DetectorPerformance e={e} />
         </Card></Fig>
       </div>
@@ -249,15 +335,28 @@ export default function Analysis({ ds }) {
         </Card></Fig>
       </div>
 
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+        <Fig><Card className="h-full">
+          <CardHead fig="Fig. 7" title="The Skeptic's verdicts"
+            note="IV Skeptic argues each anomaly is benign. Only the ones it cannot explain away become incidents." />
+          <SkepticVerdicts e={e} anomalies={anomalies} />
+        </Card></Fig>
+        <Fig delay={0.06}><Card className="h-full">
+          <CardHead fig="Fig. 8" title="Incidents and their root causes"
+            note="V Correlator links upheld anomalies that are close in time and share a component, a message or an early-signal link. Dots are members, from the root (left)." />
+          <Incidents ds={ds} />
+        </Card></Fig>
+      </div>
+
       <Fig><Card>
-        <CardHead fig="Fig. 7" title="Every anomaly, by time and strength"
+        <CardHead fig="Fig. 9" title="Every anomaly, by time and strength"
           note="Height is how far from normal (robust z, log scale). A violet ring means it overlapped a labelled problem."
           right={<Legend items={[['high', SEV_COLOR.high], ['medium', SEV_COLOR.medium], ['low', SEV_COLOR.low], ['hit a label', INK.truth]]} />} />
         <div className="px-4 py-4">{windows && <AnomalyScatter anomalies={anomalies} windows={windows} />}</div>
       </Card></Fig>
 
       <Fig><Card>
-        <CardHead fig="Fig. 8" title="What the logs say most"
+        <CardHead fig="Fig. 10" title="What the logs say most"
           note="The most frequent message templates, in the words of the local model where it explained them."
           right={<Legend items={[['logged ERROR', INK.fault], ['logged WARN', INK.amber], ['other levels', INK.ink]]} />} />
         {templates ? <TopTemplates templates={templates} /> : <div className="h-40" />}

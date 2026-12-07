@@ -109,6 +109,11 @@ def anomalies(ds: str, detector: str | None = None, severity: str | None = None,
     return {"total": total, "matched": len(a), "items": a[:limit]}
 
 
+def incidents(ds: str, limit: int = 200) -> dict:
+    inc = _read(ds, "incidents.json") or []
+    return {"total": len(inc), "items": inc[:limit]}
+
+
 def anomaly(ds: str, aid: str):
     for x in _read(ds, "anomalies.json") or []:
         if x["id"] == aid:

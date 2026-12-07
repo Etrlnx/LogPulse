@@ -31,13 +31,19 @@ const fmtClock = (s) => {
 // ---------------------------------------------------------------- agent graph (Fig. 2)
 
 const W = 118, H = 58, CY = 165
+const VBW = 1250                       // viewBox width
+const DX = 300                         // detector column
+const X = { scout: 10, baseline: 150, triage: 490, annotate: 630, skeptic: 770, correlate: 910, right: 1080 }
+const RW = 140                         // width of the brief / verify column
 const MAIN = {
-  scout: { x: 10, y: CY - H / 2, num: 'I', agent: 'Scout', job: 'parse logs' },
-  baseline: { x: 165, y: CY - H / 2, num: 'II', agent: 'Cartographer', job: 'baselines' },
-  triage: { x: 530, y: CY - H / 2, num: 'III', agent: 'Sentinel', job: 'rank + early signals' },
-  annotate: { x: 685, y: CY - H / 2, num: 'II', agent: 'Cartographer', job: 'explain templates' },
-  brief: { x: 850, y: 100 - H / 2, w: 130, num: 'III', agent: 'Sentinel', job: 'write briefing' },
-  verify: { x: 850, y: 215 - H / 2, w: 130, num: '—', agent: 'Verifier', job: 'check evidence' },
+  scout: { x: X.scout, y: CY - H / 2, num: 'I', agent: 'Scout', job: 'parse logs' },
+  baseline: { x: X.baseline, y: CY - H / 2, num: 'II', agent: 'Cartographer', job: 'baselines' },
+  triage: { x: X.triage, y: CY - H / 2, num: 'III', agent: 'Sentinel', job: 'rank + early signals' },
+  annotate: { x: X.annotate, y: CY - H / 2, num: 'II', agent: 'Cartographer', job: 'explain templates' },
+  skeptic: { x: X.skeptic, y: CY - H / 2, num: 'IV', agent: 'Skeptic', job: 'argue it is benign' },
+  correlate: { x: X.correlate, y: CY - H / 2, num: 'V', agent: 'Correlator', job: 'group into incidents' },
+  brief: { x: X.right, y: 100 - H / 2, w: RW, num: 'III', agent: 'Sentinel', job: 'write briefing' },
+  verify: { x: X.right, y: 215 - H / 2, w: RW, num: '—', agent: 'Verifier', job: 'check evidence' },
 }
 const DW = 150, DH = 28, DGAP = 36
 
@@ -75,7 +81,7 @@ function Edge({ d, state, retry }) {
 export function AgentGraph({ ds, detectors, runEvents, runStatus }) {
   const agents = useStore((s) => s.agents[ds] ?? NONE)
   const st = (k) => agents[k]?.status || 'idle'
-  const dets = detectors.map((name, i) => ({ name, x: 330, y: CY - ((detectors.length * DGAP - 8) / 2) + i * DGAP }))
+  const dets = detectors.map((name, i) => ({ name, x: DX, y: CY - ((detectors.length * DGAP - 8) / 2) + i * DGAP }))
   const detStatus = (name) => st(`detect:${name}`)
   const edge = (a, b) => (a === 'done' && b === 'running' ? 'flow' : a === 'done' && b !== 'idle' ? 'done' : 'idle')
   const retried = runEvents.some((e) => e.type === 'handoff' && e.from === 'verify' && e.to === 'brief')
@@ -92,8 +98,8 @@ export function AgentGraph({ ds, detectors, runEvents, runStatus }) {
           {['running', 'done', 'stopped', 'failed'].map((k) => <Status key={k} status={k} />)}
         </span>} />
       <div className="px-3 pt-2 pb-3 overflow-x-auto">
-        <svg viewBox="0 0 1000 330" className="w-full min-w-[760px] h-auto" role="img"
-          aria-label="Agent graph: Scout, Cartographer, eight parallel detectors, Sentinel triage, Cartographer annotation, Sentinel briefing and Verifier">
+        <svg viewBox={`0 0 ${VBW} 330`} className="w-full min-w-[900px] h-auto" role="img"
+          aria-label="Agent graph: Scout, Cartographer, eight parallel detectors, Sentinel triage, Cartographer annotation, Skeptic, Correlator, Sentinel briefing and Verifier">
           <defs>
             {[['idle', 'rgb(26 28 30 / 0.3)'], ['done', '#1a1c1e'], ['flow', '#0e7469'], ['retry', '#c06a00']].map(([k, c]) => (
               <marker key={k} id={`arrow-${k}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -102,19 +108,21 @@ export function AgentGraph({ ds, detectors, runEvents, runStatus }) {
             ))}
           </defs>
 
-          <Edge d={`M${10 + W} ${CY}H163`} state={edge(st('scout'), st('baseline'))} />
+          <Edge d={`M${X.scout + W} ${CY}H${X.baseline - 2}`} state={edge(st('scout'), st('baseline'))} />
           {dets.map((d) => (
             <g key={d.name}>
-              <Edge d={`M${165 + W} ${CY}C306 ${CY} 304 ${d.y + DH / 2} 328 ${d.y + DH / 2}`} state={edge(st('baseline'), detStatus(d.name))} />
-              <Edge d={`M${330 + DW} ${d.y + DH / 2}C506 ${d.y + DH / 2} 504 ${CY} 528 ${CY}`} state={edge(detStatus(d.name), st('triage'))} />
+              <Edge d={`M${X.baseline + W} ${CY}C${DX - 24} ${CY} ${DX - 26} ${d.y + DH / 2} ${DX - 2} ${d.y + DH / 2}`} state={edge(st('baseline'), detStatus(d.name))} />
+              <Edge d={`M${DX + DW} ${d.y + DH / 2}C${X.triage - 24} ${d.y + DH / 2} ${X.triage - 26} ${CY} ${X.triage - 2} ${CY}`} state={edge(detStatus(d.name), st('triage'))} />
             </g>
           ))}
-          <Edge d={`M${530 + W} ${CY}H683`} state={edge(st('triage'), st('annotate'))} />
-          <Edge d={`M${685 + W} ${CY}C828 ${CY} 826 100 848 100`} state={edge(st('annotate'), st('brief'))} />
-          <Edge d={`M895 ${100 + H / 2}V${215 - H / 2 - 2}`} state={edge(st('brief'), st('verify'))} />
-          <Edge d={`M950 ${215 - H / 2}V${100 + H / 2 + 2}`} state={retried ? (st('brief') === 'running' ? 'flow' : 'done') : 'idle'} retry />
-          <text x={958} y={162} fontSize={9.5} fill={retried ? 'var(--color-amber-ink)' : 'var(--color-ink-3)'}>retry</text>
-          <Edge d={`M915 ${215 + H / 2}V${288}`} state={published ? 'done' : st('verify') === 'running' ? 'flow' : 'idle'} />
+          {[['triage', 'annotate'], ['annotate', 'skeptic'], ['skeptic', 'correlate']].map(([a, b]) => (
+            <Edge key={a} d={`M${X[a] + W} ${CY}H${X[b] - 2}`} state={edge(st(a), st(b))} />
+          ))}
+          <Edge d={`M${X.correlate + W} ${CY}C${X.right - 22} ${CY} ${X.right - 24} 100 ${X.right - 2} 100`} state={edge(st('correlate'), st('brief'))} />
+          <Edge d={`M${X.right + 45} ${100 + H / 2}V${215 - H / 2 - 2}`} state={edge(st('brief'), st('verify'))} />
+          <Edge d={`M${X.right + 100} ${215 - H / 2}V${100 + H / 2 + 2}`} state={retried ? (st('brief') === 'running' ? 'flow' : 'done') : 'idle'} retry />
+          <text x={X.right + 108} y={162} fontSize={9.5} fill={retried ? 'var(--color-amber-ink)' : 'var(--color-ink-3)'}>retry</text>
+          <Edge d={`M${X.right + RW / 2} ${215 + H / 2}V${288}`} state={published ? 'done' : st('verify') === 'running' ? 'flow' : 'idle'} />
 
           {Object.entries(MAIN).map(([k, n]) => <GraphNode key={k} n={n} status={st(k)} active={last?.to === k} />)}
 
@@ -134,15 +142,15 @@ export function AgentGraph({ ds, detectors, runEvents, runStatus }) {
               </g>
             )
           })}
-          <text x={330} y={dets.length ? dets[0].y - 8 : 20} fontSize={10} fill="var(--color-ink-3)">
+          <text x={DX} y={dets.length ? dets[0].y - 8 : 20} fontSize={10} fill="var(--color-ink-3)">
             III Sentinel · {detectors.length} detectors in parallel{allDet === 'running' ? ' (running)' : ''}
           </text>
 
           <g>
-            <rect x={850} y={288} width={130} height={30} rx={15}
+            <rect x={X.right} y={288} width={RW} height={30} rx={15}
               fill={published ? 'var(--color-ink)' : '#fbfaf4'} stroke={published ? 'var(--color-ink)' : 'rgb(26 28 30 / 0.3)'}
               strokeDasharray={published ? undefined : '4 3'} />
-            <text x={915} y={307} fontSize={11} textAnchor="middle" fill={published ? 'var(--color-paper)' : 'var(--color-ink-3)'}>
+            <text x={X.right + RW / 2} y={307} fontSize={11} textAnchor="middle" fill={published ? 'var(--color-paper)' : 'var(--color-ink-3)'}>
               verified briefing
             </text>
           </g>
