@@ -106,7 +106,7 @@ def mine_metric_slots(ds: str, templates: list[dict], top: int = 80, per_templat
             if keyed:
                 name = prev.rstrip(":=")
             elif p_ok and n_ok:
-                name = f"{prev} … {nxt}"
+                name = f"{prev} N {nxt}"
             else:
                 name = prev if p_ok else nxt
             slots.append({

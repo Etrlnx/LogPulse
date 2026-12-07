@@ -2,7 +2,23 @@
 
 **Predictive incident intelligence.** A LangGraph multi-agent system that reads historical application and infrastructure logs, detects abnormal behaviour, correlates it across services, predicts failures before they happen and recommends what to do, with every claim tied to the log lines behind it. It runs locally on an Ollama model.
 
-> Status: phase 1 in progress (ingest, baselines, anomaly detection).
+> Status: phase 1 in progress (ingest, baselines, anomaly detection, evidence-cited briefing).
+
+## How it works
+
+```
+scout → baseline → 8 detectors in parallel → triage → annotate → brief ⇄ verify
+```
+
+- **Statistics finds, the LLM explains.** Detectors scan every line; the LLM never reads raw lines. It reads message *templates* (tens to hundreds per dataset, cached) and a compact evidence pack.
+- **No claim without a citation.** Every statement in the briefing cites evidence ids (`A-0003` anomaly, `T41` template, `M2` metric). A deterministic Verifier rejects uncited statements and numbers that are not in the evidence; the Sentinel gets one retry with the reasons, then failures are dropped.
+- **Early signals without labels.** An anomaly that ends shortly before a high-severity one is marked as a precursor, with the lead time an operator would have had.
+
+Run the whole graph on a dataset:
+
+```bash
+.venv/Scripts/python -m backend.pipeline openstack
+```
 
 ## Agents
 
@@ -42,6 +58,35 @@ Ingest a dataset into Parquet (after placing raw files under `data/raw/`):
 ```bash
 .venv/Scripts/python -m backend.ingest openstack
 ```
+
+## Dashboard
+
+```bash
+cd frontend && npm install    # first time
+start.bat                     # Windows: API on :8000, dashboard on :5173
+```
+
+The dashboard is a live view of the event stream: the verified briefing with citation chips that link to their evidence, the scoreboard against labels, and the agent graph lighting up as a run progresses.
+
+## API
+
+```bash
+.venv/Scripts/python -m uvicorn backend.main:app --port 8000
+```
+
+| Endpoint | What it returns |
+|---|---|
+| `GET /api/datasets` | Each dataset's status, profile and headline score |
+| `POST /api/datasets/{ds}/run` | Starts the agent graph in the background |
+| `POST /api/datasets/{ds}/stop` | Human stop: cancels a live run at once (an open model stream is closed) |
+| `GET /api/datasets/{ds}/windows` | Per-window volume, errors, warnings and mined metrics |
+| `GET /api/datasets/{ds}/templates` | Message templates with LLM annotations and metric slots |
+| `GET /api/datasets/{ds}/anomalies[/{id}]` | Ranked anomalies; one anomaly with its raw evidence lines |
+| `GET /api/datasets/{ds}/brief` | The verified Sentinel briefing |
+| `GET /api/datasets/{ds}/evaluation` | Scores against labels (per instance, block or alert episode) |
+| `GET /api/datasets/{ds}/lines` | Raw log lines by id, time range, template or session |
+| `GET /api/audit` | Hash-chained event ledger and a chain check |
+| `WS /ws` | Recent events, then live agent steps, handoffs, decisions, the model's token stream and heartbeats |
 
 ## Stack
 

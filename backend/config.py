@@ -22,10 +22,12 @@ DATASETS: dict[str, dict] = {
         "window_s": 60,
         "label_kind": "Injected failures on 4 VM instances (session labels)",
         "session_name": "instance",
+        # words that mark a message as being *about* the session entity
+        "session_markers": ["instance"],
         "description": (
             "OpenStack Nova service logs from a test cloud. Services: nova-api "
             "(REST requests with latency), nova-compute (VM lifecycle on hypervisors) "
-            "and nova-scheduler. Failures were injected into a few VM instances."
+            "and nova-scheduler."
         ),
     },
     "bgl": {
@@ -48,6 +50,7 @@ DATASETS: dict[str, dict] = {
         "window_s": 300,
         "label_kind": "Normal / anomaly per block (session labels)",
         "session_name": "block",
+        "session_markers": ["blk_", "block"],
         "description": (
             "Hadoop Distributed File System logs from a 200+ node cluster over 38.7 hours. "
             "Each line concerns a data block (blk_...) moving between NameNode and DataNodes."

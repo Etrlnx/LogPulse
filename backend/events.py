@@ -53,6 +53,17 @@ async def publish(event: dict) -> dict:
     return _publish_sync(event)
 
 
+async def broadcast(event: dict) -> None:
+    """Ephemeral event (live token stream): sent to subscribers now, but not
+    chained or kept, so the ledger holds decisions, not keystrokes."""
+    event = {**event, "ts": round(time.time(), 3), "ephemeral": True}
+    for q in list(_subscribers):
+        try:
+            q.put_nowait(event)
+        except asyncio.QueueFull:
+            _subscribers.discard(q)
+
+
 def publish_threadsafe(event: dict) -> None:
     """Publish from a worker thread (CPU-heavy steps run off the event loop)."""
     if _loop is None or _loop.is_closed():

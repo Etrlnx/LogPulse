@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+/*
+ * LogPulse: the strip-chart recorder.
+ * Warm chart paper, graphite ink, a green graph-paper grid.
+ * Four inks, one job each:
+ *   signal (teal)    flow: live, running, the playhead
+ *   amber            early warning: precursors, medium severity
+ *   fault (crimson)  failure: high severity, broken things
+ *   truth (violet)   ground-truth labels, used only for scoring
+ */
+
+@theme {
+  --font-display: "Space Grotesk Variable", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, Consolas, monospace;
+
+  --color-paper: #f2efe8;
+  --color-paper-2: #e7e2d6;
+  --color-sheet: #fcfaf5;
+  --color-ink: #1a1c1e;
+  --color-ink-2: #45484e;
+  --color-ink-3: #6f737a;
+  --color-rule: rgb(26 28 30 / 0.12);
+  --color-rule-2: rgb(26 28 30 / 0.24);
+  --color-grid: rgb(47 111 84 / 0.13);
+  --color-grid-2: rgb(47 111 84 / 0.26);
+
+  --color-signal: #0e7469;
+  --color-signal-wash: rgb(14 116 105 / 0.09);
+  --color-amber: #c06a00;
+  --color-amber-ink: #8a4a00;
+  --color-amber-wash: rgb(192 106 0 / 0.11);
+  --color-fault: #b0204e;
+  --color-fault-wash: rgb(176 32 78 / 0.08);
+  --color-truth: #5b3fa0;
+  --color-truth-wash: rgb(91 63 160 / 0.1);
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root {
+  color-scheme: light;
+  --shadow-card: 0 1px 0 rgb(26 28 30 / 0.05), 0 10px 24px -16px rgb(26 28 30 / 0.3);
+  --shadow-raise: 0 2px 0 rgb(26 28 30 / 0.05), 0 20px 36px -18px rgb(26 28 30 / 0.4);
+}
+
+@layer base {
+* { box-sizing: border-box; }
+
+html {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  scrollbar-gutter: stable;
+}
+
+body { margin: 0; min-height: 100vh; background: var(--color-paper); }
+
+::selection { background: rgb(14 116 105 / 0.2); }
+
+* { scrollbar-width: thin; scrollbar-color: rgb(26 28 30 / 0.22) transparent; }
+
+:focus-visible { outline: 2px solid var(--color-signal); outline-offset: 2px; border-radius: 4px; }
+
+a { color: inherit; text-underline-offset: 0.22em; text-decoration-thickness: 1px; }
+
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+
+.font-display { font-family: var(--font-display); letter-spacing: -0.03em; }
+}
+
+/* the card: the one container */
+.card {
+  background: var(--color-sheet);
+  border: 1px solid var(--color-rule);
+  border-radius: 8px;
+  box-shadow: var(--shadow-card);
+}
+
+/* graph paper: minor and major grid, the backdrop of every chart */
+.graph-paper {
+  background-color: #fbfaf4;
+  background-image:
+    linear-gradient(var(--color-grid-2) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-grid-2) 1px, transparent 1px),
+    linear-gradient(var(--color-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-grid) 1px, transparent 1px);
+  background-size: 50px 50px, 50px 50px, 10px 10px, 10px 10px;
+}
+
+@keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+.pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
+
+@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.sweep { animation: sweep 1.8s var(--ease-settle) infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
