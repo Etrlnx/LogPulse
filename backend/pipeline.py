@@ -17,7 +17,12 @@ The LogPulse agent graph (LangGraph).
                               back to brief once with the reasons, then are dropped
 
 Heavy work runs in worker threads so the API stays responsive. Every step
-publishes start/end events with real durations to the event bus. A
+publishes start/end events with real durations to the event bus, plus:
+  handoff   what one agent passes to the next (from -> to, with a summary)
+  decision  a choice an agent made (ranked, retried, accepted, dropped)
+  llm_stream the model writing, token by token (ephemeral, not in the ledger)
+A run is an asyncio task; cancelling it stops the graph between steps and
+closes any open model stream, so Ollama stops generating. A
 checkpointer is attached from the start: each run is a thread whose state can
 be inspected, and the human review gate will pause on it.
 """
@@ -75,6 +80,30 @@ async def _emit(kind: str, node: str, state: dict, **extra) -> None:
     })
 
 
+async def _handoff(state: dict, src: str, dst: str, what: str, **extra) -> None:
+    await events.publish({
+        "type": "handoff", "dataset": state.get("dataset"), "run_id": state.get("run_id"),
+        "from": src, "to": dst, "from_agent": AGENTS[src][1],
+        "to_agent": AGENTS[dst][1] if dst in AGENTS else dst.capitalize(),
+        "what": what, **extra,
+    })
+
+
+async def _decide(node: str, state: dict, decision: str, why: str, **extra) -> None:
+    await _emit("decision", node, state, decision=decision, why=why, **extra)
+
+
+def _streamer(node: str, state: dict, **label):
+    """on_progress callback for llm.chat_json: forwards the live stream."""
+    num, name = AGENTS[node]
+
+    async def on_progress(p: dict) -> None:
+        await events.broadcast({"type": "llm_stream", "agent": name, "numeral": num, "node": node,
+                                "dataset": state.get("dataset"), "run_id": state.get("run_id"),
+                                "model": llm.MODEL, **label, **p})
+    return on_progress
+
+
 async def _step(node: str, state: dict, fn, summary, **label):
     """Run fn in a thread, wrapped in agent_start / agent_end (or agent_fail) events."""
     await _emit("agent_start", node, state, **label)
@@ -100,6 +129,9 @@ async def scout(state: RunState) -> dict:
         info = json.loads((processed_dir(ds) / "ingest.json").read_text(encoding="utf-8"))
         await _emit("agent_end", "scout", state, ms=0, cached=True,
                     summary=f"Using parsed data: {info['lines']:,} lines, {info['templates']} templates")
+        await _decide("scout", state, "reuse", "Logs were already parsed; skipping re-ingest")
+        await _handoff(state, "scout", "baseline",
+                       f"Structured table: {info['lines']:,} lines, {info['templates']} templates")
         return {"ingest": info}
 
     def progress(done: int, total: int) -> None:
@@ -108,6 +140,8 @@ async def scout(state: RunState) -> dict:
 
     info = await _step("scout", state, lambda: ingest.ingest(ds, progress=progress),
                        lambda r: f"Parsed {r['lines']:,} lines into {r['templates']} templates in {r['seconds']}s")
+    await _handoff(state, "scout", "baseline",
+                   f"Structured table: {info['lines']:,} lines, {info['templates']} templates")
     return {"ingest": info}
 
 
@@ -116,6 +150,10 @@ async def build_baseline(state: RunState) -> dict:
     prof = await _step("baseline", state, lambda: baseline.build(ds),
                        lambda p: (f"{p['windows']:,} windows of {p['window']}, "
                                   f"{p['metric_slots']} metrics mined from log parameters"))
+    await _handoff(state, "baseline", "detect",
+                   f"{prof['windows']:,} windows and {prof['metric_slots']} metrics, "
+                   f"fanned out to {len(sentinel.DETECTORS)} detectors in parallel",
+                   fan_out=list(sentinel.DETECTORS))
     return {"profile": prof}
 
 
@@ -129,6 +167,7 @@ async def detect(payload: dict) -> dict:
     found = await _step("detect", payload, lambda: sentinel.run_detector(payload["dataset"], name),
                         lambda c: f"{name}: {len(c)} candidate{'s' if len(c) != 1 else ''}",
                         detector=name)
+    await _handoff(payload, "detect", "triage", f"{name}: {len(found)} candidate(s)", detector=name)
     return {"candidates": found}
 
 
@@ -138,6 +177,17 @@ async def triage(state: RunState) -> dict:
                       lambda r: (f"{r['anomalies']} anomalies ranked; recall "
                                  f"{r['evaluation']['headline']['recall']}, precision "
                                  f"{r['evaluation']['headline']['precision']}"))
+    sev = res.get("by_severity", {})
+    n_in = len(state.get("candidates", []))
+    await _decide("triage", state, "ranked",
+                  f"{n_in} candidates merged into {res['anomalies']} anomalies: "
+                  f"{sev.get('high', 0)} high, {sev.get('medium', 0)} medium, {sev.get('low', 0)} low "
+                  f"(severity = z-score plus agreement between detectors)")
+    if res.get("early_signals"):
+        await _decide("triage", state, "early signals",
+                      f"{res['early_signals']} anomalies precede a high-severity one and are flagged as precursors")
+    await _handoff(state, "triage", "annotate",
+                   f"{res['anomalies']} ranked anomalies; their templates need meanings")
     return {"triage": res}
 
 
@@ -150,7 +200,7 @@ async def annotate(state: RunState) -> dict:
         await _emit("llm_call", "annotate", state, **info)
 
     try:
-        res = await cartographer.annotate(ds, on_call=on_call)
+        res = await cartographer.annotate(ds, on_call=on_call, on_progress=_streamer("annotate", state))
     except Exception as e:  # the run continues without annotations, visibly
         await _emit("agent_fail", "annotate", state, error=f"{type(e).__name__}: {e}"[:300],
                     ms=round((time.monotonic() - t0) * 1000))
@@ -160,6 +210,11 @@ async def annotate(state: RunState) -> dict:
     if res["failures"]:
         msg += f"; {len(res['failures'])} call(s) failed"
     await _emit("agent_end", "annotate", state, ms=round((time.monotonic() - t0) * 1000), summary=msg)
+    await _decide("annotate", state, "cache" if not res["llm_calls"] else "asked model",
+                  f"{res['from_cache']} meanings reused from cache, "
+                  f"{res['annotated'] - res['from_cache']} written by the model")
+    await _handoff(state, "annotate", "brief",
+                   f"Evidence pack: top anomalies with {res['annotated']} template meanings")
     return {"annotate": res}
 
 
@@ -174,7 +229,7 @@ async def write_brief(state: RunState) -> dict:
         pack, valid = state["pack"], set(state["valid_ids"])
     feedback = brief.feedback_prompt(state["verify_report"]) if rnd > 1 else None
     try:
-        r = await brief.draft_brief(ds, pack, feedback)
+        r = await brief.draft_brief(ds, pack, feedback, on_progress=_streamer("brief", state, round=rnd))
     except llm.LLMError as e:
         await _emit("agent_fail", "brief", state, error=str(e)[:300], round=rnd,
                     ms=round((time.monotonic() - t0) * 1000))
@@ -186,6 +241,8 @@ async def write_brief(state: RunState) -> dict:
     await _emit("agent_end", "brief", state, ms=round((time.monotonic() - t0) * 1000), round=rnd,
                 summary=f"Draft {rnd}: {len(r.data.get('findings', []))} findings, "
                         f"{len(r.data.get('early_signals', []))} early signals")
+    n_st = len(r.data.get("findings", [])) + len(r.data.get("early_signals", [])) + len(r.data.get("watch", []))
+    await _handoff(state, "brief", "verify", f"Draft {rnd}: {n_st} statements to check")
     return {"brief_round": rnd, "pack": pack, "valid_ids": sorted(valid), "draft": r.data,
             "draft_meta": {"model": r.model, "ms": r.latency_ms, "tokens_in": r.tokens_in,
                            "tokens_out": r.tokens_out}}
@@ -204,6 +261,16 @@ async def verify_brief(state: RunState) -> dict:
     if done:
         out["brief"] = await asyncio.to_thread(
             brief.finalize, state["dataset"], draft, report, state["brief_round"], state.get("draft_meta", {}))
+        if report["problems"]:
+            await _decide("verify", state, "accept with drops",
+                          f"Retry budget used; {len(report['problems'])} unsupported statement(s) dropped")
+        else:
+            await _decide("verify", state, "accept", f"All {report['checked']} statements cite real evidence")
+        await _handoff(state, "verify", "dashboard", "Verified briefing published")
+    else:
+        await _decide("verify", state, "send back",
+                      f"{len(report['problems'])} statement(s) failed; reasons returned to the Sentinel")
+        await _handoff(state, "verify", "brief", f"{len(report['problems'])} problem(s) to fix")
     return out
 
 
@@ -256,6 +323,11 @@ async def run(dataset: str, force_ingest: bool = False) -> dict:
             {"run_id": run_id, "dataset": dataset, "force_ingest": force_ingest, "candidates": []},
             config={"configurable": {"thread_id": run_id}},
         )
+    except asyncio.CancelledError:
+        await events.publish({"type": "run_cancelled", "dataset": dataset, "run_id": run_id,
+                              "ms": round((time.monotonic() - t0) * 1000),
+                              "summary": "Stopped by a human operator"})
+        raise
     except Exception as e:
         await events.publish({"type": "run_fail", "dataset": dataset, "run_id": run_id,
                               "error": f"{type(e).__name__}: {e}"[:400]})

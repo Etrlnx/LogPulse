@@ -10,6 +10,7 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
+from typing import Awaitable, Callable
 
 import httpx
 
@@ -56,6 +57,9 @@ class LLMResult:
     raw: dict = field(default_factory=dict, repr=False)
 
 
+ProgressFn = Callable[[dict], Awaitable[None]]
+
+
 async def chat_json(
     system: str,
     user: str,
@@ -63,33 +67,65 @@ async def chat_json(
     max_tokens: int = 900,
     temperature: float = 0.2,
     timeout: float = TIMEOUT_S,
+    on_progress: ProgressFn | None = None,
 ) -> LLMResult:
+    """Streamed call: tokens are counted as they arrive and reported through
+    on_progress (throttled), so the UI can show the model writing live.
+    Cancelling the awaiting task closes the stream, and Ollama stops generating."""
     payload = {
         "model": MODEL,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "format": schema,
-        "stream": False,
+        "stream": True,
         "think": THINK,
         "keep_alive": "30m",
         "options": {"temperature": temperature, "num_predict": max_tokens, "num_ctx": 8192},
     }
     started = time.monotonic()
+    first_token_at = None
+    parts: list[str] = []
+    chunks = 0
+    raw: dict = {}
+    last_report = 0.0
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            r = await client.post(f"{BASE}/api/chat", json=payload)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0)) as client:
+            async with client.stream("POST", f"{BASE}/api/chat", json=payload) as r:
+                if r.status_code == 404:
+                    raise LLMError(f"Model '{MODEL}' not found. Run: ollama pull {MODEL}")
+                if r.status_code != 200:
+                    body = (await r.aread()).decode(errors="replace")
+                    raise LLMError(f"Ollama HTTP {r.status_code}: {body[:300]}")
+                async for line in r.aiter_lines():
+                    if not line.strip():
+                        continue
+                    msg = json.loads(line)
+                    if "error" in msg:
+                        raise LLMError(f"Ollama error: {msg['error']}")
+                    piece = (msg.get("message") or {}).get("content", "")
+                    if piece:
+                        if first_token_at is None:
+                            first_token_at = time.monotonic()
+                        parts.append(piece)
+                        chunks += 1
+                    if msg.get("done"):
+                        raw = msg
+                        break
+                    now = time.monotonic()
+                    if on_progress and now - last_report >= 0.6:
+                        last_report = now
+                        gen_s = now - first_token_at if first_token_at else 0
+                        await on_progress({
+                            "tokens_out": chunks,
+                            "tps": round(chunks / gen_s, 1) if gen_s > 0.5 else None,
+                            "waiting_s": round(now - started, 1) if first_token_at is None else None,
+                            "tail": "".join(parts)[-280:],
+                        })
     except httpx.ConnectError as e:
         raise LLMConnectionError(f"Ollama not reachable at {BASE}") from e
     except httpx.TimeoutException as e:
         raise LLMTimeoutError(f"Ollama did not answer within {timeout:.0f}s") from e
     latency_ms = round((time.monotonic() - started) * 1000)
-    if r.status_code == 404:
-        raise LLMError(f"Model '{MODEL}' not found. Run: ollama pull {MODEL}")
-    if r.status_code != 200:
-        raise LLMError(f"Ollama HTTP {r.status_code}: {r.text[:300]}")
-    raw = r.json()
-    if "error" in raw:
-        raise LLMError(f"Ollama error: {raw['error']}")
-    text = (raw.get("message") or {}).get("content", "")
+    text = "".join(parts)
     try:
         data = json.loads(text)
     except json.JSONDecodeError as e:
@@ -100,7 +136,7 @@ async def chat_json(
         model=MODEL,
         latency_ms=latency_ms,
         tokens_in=raw.get("prompt_eval_count", 0),
-        tokens_out=raw.get("eval_count", 0),
+        tokens_out=raw.get("eval_count", chunks),
         raw=raw,
     )
 

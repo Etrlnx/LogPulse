@@ -221,11 +221,13 @@ def render_pack(pack: dict) -> str:
     return "\n".join(out)
 
 
-async def draft_brief(ds: str, pack: dict, feedback: str | None = None) -> llm.LLMResult:
+async def draft_brief(ds: str, pack: dict, feedback: str | None = None,
+                      on_progress: llm.ProgressFn | None = None) -> llm.LLMResult:
     user = "Evidence pack:\n" + render_pack(pack)
     if feedback:
         user += "\n\n" + feedback
-    return await llm.chat_json(SYSTEM, user, SCHEMA, max_tokens=700, timeout=BRIEF_TIMEOUT_S)
+    return await llm.chat_json(SYSTEM, user, SCHEMA, max_tokens=700, timeout=BRIEF_TIMEOUT_S,
+                                on_progress=on_progress)
 
 
 def finalize(ds: str, draft: dict, report: dict, rounds: int, meta: dict) -> dict:

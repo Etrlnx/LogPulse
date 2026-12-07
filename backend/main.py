@@ -25,6 +25,7 @@ from .config import DATASETS, ROOT
 from .sentinel import DETECTOR_INFO
 
 RUNS: dict[str, dict] = {}
+TASKS: dict[str, asyncio.Task] = {}  # live run tasks, so a human can stop them
 
 
 def _ollama_rss_mb() -> int | None:
@@ -106,10 +107,29 @@ async def run(ds: str, force_ingest: bool = False):
         try:
             res = await pipeline.run(ds, force_ingest=force_ingest)
             RUNS[ds].update(status="done", run_id=res["run_id"], finished=time.time())
+        except asyncio.CancelledError:
+            RUNS[ds].update(status="stopped", finished=time.time())
         except Exception as e:  # surfaced to the UI as-is
             RUNS[ds].update(status="failed", error=f"{type(e).__name__}: {e}"[:400], finished=time.time())
+        finally:
+            TASKS.pop(ds, None)
 
-    asyncio.create_task(go())
+    TASKS[ds] = asyncio.create_task(go())
+    return RUNS[ds]
+
+
+@app.post("/api/datasets/{ds}/stop")
+async def stop(ds: str):
+    """Human stop: cancels the run. The graph halts at once; an open model
+    stream is closed (Ollama stops generating). A CPU step already running in a
+    worker thread finishes in the background, but its result is discarded."""
+    _ds(ds)
+    task = TASKS.get(ds)
+    if not task or task.done():
+        raise HTTPException(409, f"No run on {ds} to stop")
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await asyncio.wait_for(asyncio.shield(task), timeout=5)
     return RUNS[ds]
 
 

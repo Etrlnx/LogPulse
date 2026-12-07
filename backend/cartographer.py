@@ -135,6 +135,7 @@ def _prompt(ds: str, batch: list[dict], slots_by_t: dict[int, list[dict]]) -> st
 async def annotate(
     ds: str,
     on_call: Callable[[dict], Awaitable[None]] | None = None,
+    on_progress: Callable[[dict], Awaitable[None]] | None = None,
 ) -> dict:
     """Annotate selected templates (cache first). Returns {template_id: annotation}."""
     out = processed_dir(ds)
@@ -164,7 +165,7 @@ async def annotate(
                 break
             try:
                 r = await llm.chat_json(SYSTEM, _prompt(ds, pending, slots_by_t), SCHEMA,
-                                        max_tokens=180 * len(pending) + 200)
+                                        max_tokens=180 * len(pending) + 200, on_progress=on_progress)
             except llm.LLMError as e:
                 failures.append(str(e)[:200])
                 if on_call:

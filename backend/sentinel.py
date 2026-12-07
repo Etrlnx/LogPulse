@@ -626,4 +626,6 @@ def triage(ds: str, candidates: list[dict], horizon_windows: int = 12) -> dict:
     (out / "anomalies.json").write_text(json.dumps(ranked, indent=1, default=str), encoding="utf-8")
     (out / "evaluation.json").write_text(json.dumps(evaluation, indent=1), encoding="utf-8")
     return {"anomalies": len(ranked), "evaluation": evaluation,
-            "by_detector": {k: sum(1 for c in ranked if c["detector"] == k) for k in DETECTORS}}
+            "by_detector": {k: sum(1 for c in ranked if c["detector"] == k) for k in DETECTORS},
+            "by_severity": {k: sum(1 for c in ranked if c["severity"] == k) for k in ("high", "medium", "low")},
+            "early_signals": sum(1 for c in ranked if c["precedes"])}
