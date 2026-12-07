@@ -317,6 +317,104 @@ def det_sequence(ds: str) -> list[dict]:
     return out
 
 
+SESSION_Z = 6.0  # strict: every mined metric is tested on every session
+
+
+def _metric_sql(slot: dict) -> str:
+    pos = slot["position"] + 1
+    return (f"try_cast(regexp_replace(string_split(regexp_replace(trim(content), '\\s+', ' ', 'g'), ' ')"
+            f"[{pos}], '[^0-9.\\-]', '', 'g') as double)")
+
+
+def det_session_timing(ds: str) -> list[dict]:
+    """Score each session on every mined metric (e.g. 'Took <*> seconds to spawn').
+    A session whose value sits far above the population (robust z >= 6) is flagged.
+    Upper tail only: slower, larger, longer."""
+    if not DATASETS[ds].get("session_name"):
+        return []
+    d = load(ds)
+    # Entity metrics only: a message must be about the session itself ("[instance: X]
+    # Took 31 s to spawn"), not a system-level reading that merely mentions it (API
+    # latency on "GET /servers/X" reflects API load). System metrics stay with
+    # metric_shift on the timeline.
+    markers = [m.lower() for m in DATASETS[ds].get("session_markers", [])]
+    slots = [s for s in d["metrics"] if any(m in s["template"].lower() for m in markers)]
+    if not slots:
+        return []
+    con = duckdb.connect()
+    ev = f"read_parquet('{events_glob(ds)}')"
+    meta = con.execute(f"""select session_id, min(ts) t0, max(label) label from {ev}
+                           where session_id is not null group by 1""").fetchdf().set_index("session_id")
+    zs, vals = {}, {}
+    for s in slots:
+        # a session's typical value (median), not its single worst request
+        per = con.execute(f"""select session_id, median(v) v from (
+                                select session_id, {_metric_sql(s)} v from {ev}
+                                where template_id = {int(s['template_id'])} and session_id is not null)
+                              where v is not null and v > 0 group by 1""").fetchdf().set_index("session_id")["v"]
+        if len(per) < 50:
+            continue
+        # timings and sizes vary multiplicatively, so measure deviation in log space;
+        # the floor means a session must be at least ~5% x z slower to count
+        lv = np.log(per)
+        med = float(lv.median())
+        mad = float((lv - med).abs().median())
+        scale = max(1.4826 * mad, 0.05)
+        zs[s["id"]] = (lv - med) / scale
+        vals[s["id"]] = per
+    if not zs:
+        return []
+    Z = pd.DataFrame(zs).reindex(meta.index)
+    V = pd.DataFrame(vals).reindex(meta.index)
+    has = Z.notna().any(axis=1)
+    meta["z"] = Z.max(axis=1).fillna(0.0)
+    meta["feature"] = Z.fillna(-np.inf).idxmax(axis=1).where(has, None)
+    meta["value"] = [V.at[i, f] if isinstance(f, str) else np.nan for i, f in zip(meta.index, meta["feature"])]
+    meta["flag"] = meta["z"] >= SESSION_Z
+    meta = meta.reset_index()
+    meta[["session_id", "t0", "label", "z", "feature", "value", "flag"]].to_parquet(
+        processed_dir(ds) / "session_timing.parquet", index=False)
+    names = {s["id"]: s["name"] for s in slots}
+    fl = meta[meta["flag"]].copy()
+    return _sessions_to_candidates(
+        d, ds, fl, "session_timing",
+        lambda ss: f"Slow {DATASETS[ds]['session_name']}: {names.get(ss['feature'].iloc[0], 'metric')}",
+        lambda ss: 4.0 + 2 * float(np.log2(max(1.0, ss["z"].max() / SESSION_Z))) + 2,
+        extra=lambda ss: {"metric": ss["feature"].iloc[0], "metric_name": names.get(ss["feature"].iloc[0]),
+                          "value": float(ss["value"].iloc[0])})
+
+
+def _sessions_to_candidates(d, ds, fl, det, title_fn, z_fn, extra=None) -> list[dict]:
+    """Roll flagged sessions up onto the window timeline (by session start)."""
+    if fl.empty:
+        return []
+    win = d["win"]
+    wsec = DATASETS[ds]["window_s"]
+    fl = fl.copy()
+    fl["w"] = pd.to_datetime(fl["t0"]).dt.floor(f"{wsec}s")
+    widx = {pd.Timestamp(w): i for i, w in enumerate(win["w"])}
+    flags = np.zeros(len(win), dtype=bool)
+    kcount = np.zeros(len(win))
+    for w, k in fl.groupby("w").size().items():
+        i = widx.get(pd.Timestamp(w))
+        if i is not None:
+            flags[i] = True
+            kcount[i] = k
+    out = []
+    for s, e in episodes(flags, gap=0):
+        p = s + int(np.argmax(kcount[s:e + 1]))
+        t_lo, t_hi = win["w"].iloc[s], win["w"].iloc[e] + pd.Timedelta(seconds=wsec)
+        ss = fl[(fl["w"] >= t_lo) & (fl["w"] < t_hi)].sort_values("z", ascending=False)
+        if ss.empty:
+            continue
+        ex = {"sessions": ss["session_id"].head(8).tolist(), "session_count": int(len(ss))}
+        if extra:
+            ex.update(extra(ss))
+        val = ex.pop("value", float(len(ss)))
+        out.append(_candidate(d, det, title_fn(ss), s, e, p, val, None, z_fn(ss), ex))
+    return out
+
+
 DETECTORS = {
     "error_spike": det_error_spike,
     "warn_spike": det_warn_spike,
@@ -325,6 +423,7 @@ DETECTORS = {
     "template_burst": det_template_burst,
     "new_template": det_new_template,
     "sequence": det_sequence,
+    "session_timing": det_session_timing,
 }
 
 DETECTOR_INFO = {
@@ -334,7 +433,8 @@ DETECTOR_INFO = {
     "metric_shift": "p95 of a metric mined from log parameters rises ≥ 1.5× its baseline",
     "template_burst": "One message type at ≥ 5× its own trailing rate (Poisson p < 1e-6)",
     "new_template": "A message type never seen before appears after the warm-up period",
-    "sequence": "Sessions whose message mix is unlike the rest (TF-IDF + SVD residual)",
+    "sequence": "Sessions whose message mix is unlike the rest (TF-IDF + PCA residual, Q-statistic)",
+    "session_timing": "Sessions whose typical value of a mined metric is far above the rest (log-scale robust z ≥ 6)",
 }
 
 
@@ -343,6 +443,69 @@ def run_detector(ds: str, name: str) -> list[dict]:
 
 
 # ---------------------------------------------------------------- triage + scoring
+
+def _prf(tp: int, fp: int, fn: int) -> dict:
+    p = tp / (tp + fp) if tp + fp else None
+    r = tp / (tp + fn) if tp + fn else None
+    return {"tp": tp, "fp": fp, "fn": fn,
+            "precision": None if p is None else round(p, 3),
+            "recall": None if r is None else round(r, 3),
+            "f1": round(2 * p * r / (p + r), 3) if p and r else None}
+
+
+def _session_scores(ds: str) -> dict | None:
+    """Score at the label's own unit (instance / block): per detector and combined."""
+    if not DATASETS[ds].get("session_name"):
+        return None
+    out = processed_dir(ds)
+    parts = {}
+    for det, fname in (("sequence", "sessions.parquet"), ("session_timing", "session_timing.parquet")):
+        p = out / fname
+        if p.exists():
+            parts[det] = pd.read_parquet(p, columns=["session_id", "label", "flag"]).set_index("session_id")
+    if not parts:
+        return None
+    labels = pd.concat([v["label"] for v in parts.values()], axis=1).max(axis=1)
+    combined = pd.Series(False, index=labels.index)
+    res = {"unit": DATASETS[ds]["session_name"], "sessions": int(len(labels)),
+           "labelled": int((labels == 1).sum()), "detectors": {}}
+    for det, v in parts.items():
+        f = v["flag"].reindex(labels.index, fill_value=False)
+        combined |= f
+        res["detectors"][det] = {"flagged": int(f.sum()), **_prf(
+            int((f & (labels == 1)).sum()), int((f & (labels == 0)).sum()), int((~f & (labels == 1)).sum()))}
+    res["combined"] = {"flagged": int(combined.sum()), **_prf(
+        int((combined & (labels == 1)).sum()), int((combined & (labels == 0)).sum()),
+        int((~combined & (labels == 1)).sum()))}
+    return res
+
+
+def _incident_scores(ranked: list[dict], lab: np.ndarray, n: int, wsec: int) -> dict:
+    """Incident level: a labelled episode is a run of labelled windows. It is caught
+    if any anomaly overlaps it (or starts one window before). An anomaly that touches
+    no episode is a false alarm."""
+    eps = episodes(lab, gap=1)
+    hit = np.zeros(len(eps), dtype=bool)
+    false_alarms = 0
+    for c in ranked:
+        s, e = c["i_start"], c["i_end"]
+        touched = False
+        for k, (a, b) in enumerate(eps):
+            if s <= b and e >= a - 1:
+                hit[k] = True
+                touched = True
+        if not touched:
+            false_alarms += 1
+    days = max(1e-9, n * wsec / 86400)
+    caught = int(hit.sum())
+    tp_alarms = len(ranked) - false_alarms
+    p = tp_alarms / len(ranked) if ranked else None
+    r = caught / len(eps) if eps else None
+    return {"episodes": len(eps), "caught": caught, "alarms": len(ranked), "false_alarms": false_alarms,
+            "false_alarms_per_day": round(false_alarms / days, 2),
+            "precision": None if p is None else round(p, 3), "recall": None if r is None else round(r, 3),
+            "f1": round(2 * p * r / (p + r), 3) if p and r else None}
+
 
 def triage(ds: str, candidates: list[dict], horizon_windows: int = 12) -> dict:
     """Rank candidates, mark corroboration, join labels for scoring, persist."""
@@ -406,21 +569,23 @@ def triage(ds: str, candidates: list[dict], horizon_windows: int = 12) -> dict:
         "early_signals": int(sum(1 for c in ranked if c["truth"]["lead_to_label_s"])),
         "note": "Labels are joined after detection for scoring only; no detector reads them.",
     }
-    sp = processed_dir(ds) / "sessions.parquet"
-    if sp.exists() and DATASETS[ds].get("session_name"):
-        s = pd.read_parquet(sp)
-        tp = int((s["flag"] & (s["label"] == 1)).sum())
-        fp = int((s["flag"] & (s["label"] == 0)).sum())
-        fn = int((~s["flag"] & (s["label"] == 1)).sum())
-        p = tp / (tp + fp) if tp + fp else None
-        r = tp / (tp + fn) if tp + fn else None
-        evaluation["sessions"] = {
-            "unit": DATASETS[ds]["session_name"], "sessions": int(len(s)),
-            "labelled": int((s["label"] == 1).sum()), "flagged": int(s["flag"].sum()),
-            "tp": tp, "fp": fp, "fn": fn,
-            "precision": None if p is None else round(p, 3),
-            "recall": None if r is None else round(r, 3),
-            "f1": round(2 * p * r / (p + r), 3) if p and r else None,
+    evaluation["window_level"] = {"overall": evaluation.pop("overall"), "detectors": evaluation.pop("detectors")}
+    evaluation["incidents"] = _incident_scores(ranked, lab, n, wsec)
+    sess = _session_scores(ds)
+    if sess:
+        evaluation["sessions"] = sess
+        h = sess["combined"]
+        evaluation["headline"] = {
+            "unit": DATASETS[ds]["session_name"], "precision": h["precision"], "recall": h["recall"],
+            "f1": h["f1"], "caught": h["tp"], "of": h["tp"] + h["fn"], "false_alarms": h["fp"],
+            "false_alarms_per_day": evaluation["incidents"]["false_alarms_per_day"],
+        }
+    else:
+        inc = evaluation["incidents"]
+        evaluation["headline"] = {
+            "unit": "alert episode", "precision": inc["precision"], "recall": inc["recall"], "f1": inc["f1"],
+            "caught": inc["caught"], "of": inc["episodes"], "false_alarms": inc["false_alarms"],
+            "false_alarms_per_day": inc["false_alarms_per_day"],
         }
 
     out = processed_dir(ds)

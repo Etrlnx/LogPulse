@@ -117,9 +117,9 @@ async def detect(payload: dict) -> dict:
 async def triage(state: RunState) -> dict:
     ds = state["dataset"]
     res = await _step("triage", state, lambda: sentinel.triage(ds, state.get("candidates", [])),
-                      lambda r: (f"{r['anomalies']} anomalies ranked; window recall "
-                                 f"{r['evaluation']['overall']['recall']}, precision "
-                                 f"{r['evaluation']['overall']['precision']}"))
+                      lambda r: (f"{r['anomalies']} anomalies ranked; recall "
+                                 f"{r['evaluation']['headline']['recall']}, precision "
+                                 f"{r['evaluation']['headline']['precision']}"))
     return {"triage": res}
 
 
