@@ -59,6 +59,15 @@ Ingest a dataset into Parquet (after placing raw files under `data/raw/`):
 .venv/Scripts/python -m backend.ingest openstack
 ```
 
+## Dashboard
+
+```bash
+cd frontend && npm install    # first time
+start.bat                     # Windows: API on :8000, dashboard on :5173
+```
+
+The dashboard is a live view of the event stream: the verified briefing with citation chips that link to their evidence, the scoreboard against labels, and the agent graph lighting up as a run progresses.
+
 ## API
 
 ```bash
