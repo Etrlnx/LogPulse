@@ -345,12 +345,20 @@ def det_session_timing(ds: str) -> list[dict]:
     # Took 31 s to spawn"), not a system-level reading that merely mentions it (API
     # latency on "GET /servers/X" reflects API load). System metrics stay with
     # metric_shift on the timeline.
-    markers = [m.lower() for m in DATASETS[ds].get("session_markers", [])]
-    slots = [s for s in d["metrics"] if any(m in s["template"].lower() for m in markers)]
-    if not slots:
-        return []
     con = duckdb.connect()
     ev = f"read_parquet('{events_glob(ds)}')"
+    if DATASETS[ds].get("user"):
+        # Added log: no hand-picked marker words. A message is about the session if
+        # nearly all of its lines carry a session id (masking hides id prefixes).
+        tids = ",".join(str(int(s["template_id"])) for s in d["metrics"]) or "-1"
+        share = dict(con.execute(f"""select template_id, avg((session_id is not null)::int) from {ev}
+                                     where template_id in ({tids}) group by 1""").fetchall())
+        slots = [s for s in d["metrics"] if share.get(int(s["template_id"]), 0) >= 0.9]
+    else:
+        markers = [m.lower() for m in DATASETS[ds].get("session_markers", [])]
+        slots = [s for s in d["metrics"] if any(m in s["template"].lower() for m in markers)]
+    if not slots:
+        return []
     meta = con.execute(f"""select session_id, min(ts) t0, max(label) label from {ev}
                            where session_id is not null group by 1""").fetchdf().set_index("session_id")
     zs, vals = {}, {}
@@ -621,6 +629,12 @@ def triage(ds: str, candidates: list[dict], horizon_windows: int = 12) -> dict:
             "caught": inc["caught"], "of": inc["episodes"], "false_alarms": inc["false_alarms"],
             "false_alarms_per_day": inc["false_alarms_per_day"],
         }
+
+    if not DATASETS[ds].get("labelled", True):
+        # an added log has no answer key: report what was found, never a made-up score
+        evaluation["headline"] = None
+        evaluation["labelled"] = False
+        evaluation["note"] = "This log has no labels, so detections are not scored."
 
     out = processed_dir(ds)
     (out / "anomalies.json").write_text(json.dumps(ranked, indent=1, default=str), encoding="utf-8")

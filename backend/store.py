@@ -109,6 +109,11 @@ def anomalies(ds: str, detector: str | None = None, severity: str | None = None,
     return {"total": total, "matched": len(a), "items": a[:limit]}
 
 
+def incidents(ds: str, limit: int = 200) -> dict:
+    inc = _read(ds, "incidents.json") or []
+    return {"total": len(inc), "items": inc[:limit]}
+
+
 def anomaly(ds: str, aid: str):
     for x in _read(ds, "anomalies.json") or []:
         if x["id"] == aid:
@@ -182,3 +187,76 @@ def exists(ds: str) -> bool:
 
 def path_of(ds: str) -> Path:
     return processed_dir(ds)
+
+
+def terrain(ds: str, cols: int = 72, rows: int = 8, max_anoms: int = 36, max_links: int = 14) -> dict:
+    """A compact time x component grid for the home page's 3D log terrain:
+    log volume per cell (log scale, 0..1), error share, and where the top
+    anomalies and early-signal links fall. Real data, downsampled."""
+    import numpy as np
+
+    p = processed_dir(ds) / "component_windows.parquet"
+    if not p.exists():
+        return {}
+    df = pd.read_parquet(p)
+    wins = sorted(df["w"].unique())
+    if not wins:
+        return {}
+    keep = df.groupby("component")["n"].sum().sort_values(ascending=False).head(rows).index.tolist()
+    widx = {w: i for i, w in enumerate(wins)}
+    col_of = lambda i: min(cols - 1, int(i * cols / len(wins)))  # noqa: E731
+    n = np.zeros((len(keep), cols))
+    err = np.zeros((len(keep), cols))
+    rix = {c: i for i, c in enumerate(keep)}
+    sub = df[df["component"].isin(keep)]
+    for c, w, cnt, e in zip(sub["component"], sub["w"], sub["n"], sub["err"].fillna(0)):
+        j = col_of(widx[w])
+        n[rix[c], j] += cnt
+        err[rix[c], j] += e
+    vol = np.log1p(n)
+    vol = vol / vol.max() if vol.max() > 0 else vol
+    share = np.divide(err, n, out=np.zeros_like(err), where=n > 0)
+
+    items = anomalies(ds, None, None, 5000)["items"]
+    by_id = {}
+    for a in items:
+        lo, hi = col_of(a["i_start"]), col_of(a["i_end"])
+        r = int(np.argmax(err[:, lo:hi + 1].sum(axis=1) + 1e-6 * n[:, lo:hi + 1].sum(axis=1)))
+        by_id[a["id"]] = {"id": a["id"], "col": lo, "row": r, "severity": a["severity"],
+                          "title": a["title"], "score": a["score"]}
+    seen, marks = set(), []
+    quota = {"high": round(max_anoms * 0.7), "medium": max_anoms - round(max_anoms * 0.7)}
+    for sev, n_max in quota.items():  # mostly high, some medium; one mark per cell keeps it readable
+        got = 0
+        for a in sorted((x for x in by_id.values() if x["severity"] == sev), key=lambda x: -x["score"]):
+            if (a["col"], a["row"]) in seen:
+                continue
+            seen.add((a["col"], a["row"]))
+            marks.append(a)
+            got += 1
+            if got >= n_max:
+                break
+    links = []
+    for a in items:
+        for later in a.get("precedes") or []:  # a is the precursor; `later` is the anomaly it came before
+            s, t = by_id.get(a["id"]), by_id.get(later["id"])
+            if s and t and s["col"] < t["col"]:
+                links.append({"from": [s["col"], s["row"]], "to": [t["col"], t["row"]], "lead": later["lead"],
+                              "from_id": a["id"], "to_id": later["id"]})
+    by_target = {}
+    for l in links:  # noqa: E741 - one arc per failure, the longest lead
+        k = tuple(l["to"])
+        if k not in by_target or (l["to"][0] - l["from"][0]) > (by_target[k]["to"][0] - by_target[k]["from"][0]):
+            by_target[k] = l
+    links = sorted(by_target.values(), key=lambda l: l["to"][0])  # noqa: E741
+    if len(links) > max_links:  # spread along time
+        step = len(links) / max_links
+        links = [links[int(i * step)] for i in range(max_links)]
+    prof = profile(ds) or {}
+    return {
+        "dataset": ds, "rows": keep, "cols": cols,
+        "volume": np.round(vol, 3).tolist(), "errors": np.round(share, 3).tolist(),
+        "anomalies": marks, "links": links,
+        "start": str(wins[0]), "end": str(wins[-1]), "windows": len(wins),
+        "window": prof.get("window"), "lines": prof.get("lines"), "total_anomalies": len(items),
+    }

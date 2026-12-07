@@ -6,21 +6,38 @@ import { api } from '../lib/api'
 
 const KEEP = 400
 
+const ZERO = { calls: 0, tokensIn: 0, tokensOut: 0, ms: 0 }
+const END_STATUS = { run_end: 'done', run_fail: 'failed', run_cancelled: 'stopped' }
+
 function reduce(s, ev) {
   if (ev.type === 'heartbeat') return { heartbeat: ev }
+  const ds = ev.dataset
+
+  // the model writing, token by token: shown live, never kept in the feed
+  if (ev.type === 'llm_stream') return { stream: { ...s.stream, [ds]: ev } }
 
   const events = [ev, ...s.events].slice(0, KEEP)
   const next = { events }
-  const ds = ev.dataset
 
   if (ev.type === 'run_start') {
     next.runs = { ...s.runs, [ds]: { status: 'running', run_id: ev.run_id, started: ev.ts } }
     next.agents = { ...s.agents, [ds]: {} }
-  } else if (ev.type === 'run_end' || ev.type === 'run_fail') {
+    next.usage = { ...s.usage, [ds]: ZERO }
+    next.stream = { ...s.stream, [ds]: null }
+  } else if (END_STATUS[ev.type]) {
+    const status = END_STATUS[ev.type]
     next.runs = {
       ...s.runs,
-      [ds]: { ...(s.runs[ds] || {}), status: ev.type === 'run_end' ? 'done' : 'failed', error: ev.error, ms: ev.ms },
+      [ds]: { ...(s.runs[ds] || {}), status, error: ev.error, ms: ev.ms, finished: ev.ts },
     }
+    // anything still marked running was interrupted
+    const cur = s.agents[ds] || {}
+    next.agents = {
+      ...s.agents,
+      [ds]: Object.fromEntries(Object.entries(cur).map(([k, a]) =>
+        [k, a.status === 'running' ? { ...a, status: status === 'done' ? 'done' : status } : a])),
+    }
+    next.stream = { ...s.stream, [ds]: null }
     next.dataVersion = s.dataVersion + 1
   }
 
@@ -42,7 +59,17 @@ function reduce(s, ev) {
     }
   }
 
+  if (ev.node && ds && (ev.type === 'agent_end' || ev.type === 'agent_fail' || ev.type === 'llm_call')) {
+    if (s.stream[ds]?.node === ev.node) next.stream = { ...s.stream, [ds]: null }
+  }
+
   if (ev.type === 'llm_call' && ev.ok) {
+    const u = s.usage[ds] || ZERO
+    next.usage = {
+      ...s.usage,
+      [ds]: { calls: u.calls + 1, tokensIn: u.tokensIn + (ev.tokens_in || 0),
+              tokensOut: u.tokensOut + (ev.tokens_out || 0), ms: u.ms + (ev.ms || 0) },
+    }
     next.llm = {
       calls: s.llm.calls + 1,
       tokensIn: s.llm.tokensIn + (ev.tokens_in || 0),
@@ -59,7 +86,9 @@ export const useStore = create((set, get) => ({
   heartbeat: null,
   agents: {},
   runs: {},
-  llm: { calls: 0, tokensIn: 0, tokensOut: 0, ms: 0 },
+  llm: ZERO,
+  usage: {}, // per dataset, current run only
+  stream: {}, // per dataset, the model's live output
   dataVersion: 0,
   datasets: [],
   health: null,
@@ -86,11 +115,11 @@ export const useStore = create((set, get) => ({
       if (ev.type === '__replay__') {
         let s = { ...get(), events: [] }
         for (const e of ev.events) s = { ...s, ...reduce(s, e) }
-        set({ events: s.events, agents: s.agents, runs: s.runs, llm: s.llm, heartbeat: s.heartbeat })
+        set({ events: s.events, agents: s.agents, runs: s.runs, llm: s.llm, usage: s.usage, heartbeat: s.heartbeat })
         return
       }
       set((s) => reduce(s, ev))
-      if (ev.type === 'run_end' || ev.type === 'run_fail') get().loadDatasets()
+      if (END_STATUS[ev.type]) get().loadDatasets()
     }
     ws.onclose = () => {
       set({ connected: false, _ws: null })

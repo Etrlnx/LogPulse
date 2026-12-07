@@ -58,6 +58,43 @@ DATASETS: dict[str, dict] = {
     },
 }
 
+# ---------------------------------------------------------------- added datasets
+# Datasets added through the upload screen. Their format was learned by
+# backend/learn.py and checked on held-out lines; the spec lives here so the
+# Scout can parse them without a hand-written adapter. Stored under data/, so
+# uploaded logs never enter the repo.
+USER_DATASETS = DATA / "user_datasets.json"
+USER_RAW = RAW / "user"
+
+
+def _load_user_datasets() -> None:
+    import json
+    if not USER_DATASETS.exists():
+        return
+    for ds, entry in json.loads(USER_DATASETS.read_text(encoding="utf-8")).items():
+        DATASETS.setdefault(ds, entry)
+
+
+def register_dataset(ds: str, entry: dict) -> None:
+    import json
+    saved = json.loads(USER_DATASETS.read_text(encoding="utf-8")) if USER_DATASETS.exists() else {}
+    saved[ds] = entry
+    USER_DATASETS.write_text(json.dumps(saved, indent=1), encoding="utf-8")
+    DATASETS[ds] = entry
+
+
+def unregister_dataset(ds: str) -> None:
+    import json
+    if not USER_DATASETS.exists():
+        return
+    saved = json.loads(USER_DATASETS.read_text(encoding="utf-8"))
+    saved.pop(ds, None)
+    USER_DATASETS.write_text(json.dumps(saved, indent=1), encoding="utf-8")
+    DATASETS.pop(ds, None)
+
+
+_load_user_datasets()
+
 ERROR_LEVELS = ("ERROR", "SEVERE", "FATAL", "FAILURE", "CRITICAL")
 WARN_LEVELS = ("WARN", "WARNING")
 

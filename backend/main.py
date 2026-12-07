@@ -177,6 +177,11 @@ def anomaly(ds: str, aid: str):
     return {**a, "lines": store.anomaly_lines(ds, aid)}
 
 
+@app.get("/api/datasets/{ds}/incidents")
+def incidents(ds: str, limit: int = Query(200, le=2000)):
+    return store.incidents(_ds(ds), limit)
+
+
 @app.get("/api/datasets/{ds}/evaluation")
 def evaluation(ds: str):
     return store.evaluation(_ds(ds)) or {}
@@ -185,6 +190,11 @@ def evaluation(ds: str):
 @app.get("/api/datasets/{ds}/brief")
 def brief(ds: str):
     return store.brief(_ds(ds)) or {}
+
+
+@app.get("/api/datasets/{ds}/terrain")
+def terrain(ds: str, cols: int = Query(72, ge=12, le=200), rows: int = Query(8, ge=2, le=14)):
+    return store.terrain(_ds(ds), cols, rows)
 
 
 @app.get("/api/datasets/{ds}/lines")

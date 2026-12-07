@@ -45,6 +45,16 @@ From [Loghub](https://github.com/logpai/loghub) (see [data/README.md](data/READM
 
 Labels are used only to score the detectors. No detector reads them.
 
+### Adding a new log
+
+The three datasets above have hand-written adapters. Any other log can be added without code: the Scout learns its format (`backend/learn.py`).
+
+1. **Code first.** It tries known timestamp layouts near the start of each line (ISO, syslog, Apache, epoch and others), then classifies the header columns that follow: level words, low-cardinality component names, hosts, numbers. The rest of the line is the message. JSON-lines logs are read by key.
+2. **Model second.** If code cannot explain the lines, the local model proposes a regular expression with named groups and a timestamp format.
+3. **Checked by code.** Either proposal is tested on held-out lines from the middle and end of the file, which the proposer never saw. It is accepted only if at least 95% parse.
+
+A recurring identifier (block id, container id, job id, UUID, request id) becomes the session, so the per-session detectors run too. If there is no level column, the level is inferred from words like *error*, *exception* or *timeout*. The window size is chosen from the file's time span. Added logs have no labels, so their detections are reported but not scored.
+
 ## Setup
 
 ```bash
@@ -66,7 +76,13 @@ cd frontend && npm install    # first time
 start.bat                     # Windows: API on :8000, dashboard on :5173
 ```
 
-The dashboard is a live view of the event stream: the verified briefing with citation chips that link to their evidence, the scoreboard against labels, and the agent graph lighting up as a run progresses.
+The home page tells the story on a 3D "log terrain" built from a real dataset (time x component, height = log volume): as you scroll, the agents read the logs, learn baselines, sweep for anomalies, link early signals and pin the evidence.
+
+The dashboard is a live view of the event stream: the verified briefing with citation chips that link to their evidence, the scoreboard against labels, and a Live run screen that shows which agent is working, every handoff and decision, the model's output token by token, token use and cost, and a button to stop the run.
+
+The Analysis screen draws every metric for a dataset from the saved run: the log trace with found anomalies against labels, a scoreboard (recall, precision, F1), per-detector performance, a component x time heatmap, anomalies by detector and severity, early-signal lead times, anomaly strength over time, the most frequent templates with the model's meanings, and metrics mined from log text. Charts are hand-drawn SVG with hover readouts.
+
+If port 8000 is taken, run the API on another port and point the dashboard at it: `LOGPULSE_API=http://127.0.0.1:8001 npx vite`.
 
 ## API
 
@@ -83,6 +99,8 @@ The dashboard is a live view of the event stream: the verified briefing with cit
 | `GET /api/datasets/{ds}/templates` | Message templates with LLM annotations and metric slots |
 | `GET /api/datasets/{ds}/anomalies[/{id}]` | Ranked anomalies; one anomaly with its raw evidence lines |
 | `GET /api/datasets/{ds}/brief` | The verified Sentinel briefing |
+| `GET /api/datasets/{ds}/terrain` | Time x component log-volume grid with anomalies and early-signal links (home page) |
+| `GET /api/datasets/{ds}/incidents` | Incidents from the Correlator: grouped anomalies, root cause, chain, lead time |
 | `GET /api/datasets/{ds}/evaluation` | Scores against labels (per instance, block or alert episode) |
 | `GET /api/datasets/{ds}/lines` | Raw log lines by id, time range, template or session |
 | `GET /api/audit` | Hash-chained event ledger and a chain check |
@@ -90,4 +108,4 @@ The dashboard is a live view of the event stream: the verified briefing with cit
 
 ## Stack
 
-FastAPI · LangGraph · Ollama (`qwen3.5:9b`) · Drain3 · DuckDB + Parquet · scikit-learn · React + Vite + Tailwind
+FastAPI · LangGraph · Ollama (`qwen3.5:9b`) · Drain3 · DuckDB + Parquet · scikit-learn · React + Vite + Tailwind · three.js (react-three-fiber) · Lenis
