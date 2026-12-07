@@ -2,7 +2,7 @@ import { useState } from 'react'
 import clsx from 'clsx'
 import { CircleAlert, Play, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { Button, Card, CardHead, Cite, Empty, Reading, Status, Tag } from '../components/ui'
-import { fmtInt, fmtMs, fmtPct, fmtTime, useData } from '../lib/hooks'
+import { fmtInt, fmtMs, fmtPct, fmtTime, go, useData } from '../lib/hooks'
 import { runDataset } from '../lib/api'
 import { useStore } from '../store/useStore'
 
@@ -176,10 +176,16 @@ export default function Overview({ ds }) {
             {p && <>{' · '}<span className="num">{fmtTime(p.start)}</span> to <span className="num">{fmtTime(p.end)}</span> ({p.hours} h)</>}
           </p>
         </div>
-        <Button variant={running ? 'line' : 'ink'} disabled={running}
-          onClick={() => { setRunError(null); runDataset(ds).catch((e) => setRunError(e.message)) }}>
-          {running ? <><span className="w-2 h-2 rounded-full bg-signal pulse-dot" /> Agents running…</> : <><Play size={15} /> Run agents</>}
-        </Button>
+        {running ? (
+          <Button variant="line" onClick={() => go(ds, 'live')}>
+            <span className="w-2 h-2 rounded-full bg-signal pulse-dot" /> Watch the live run
+          </Button>
+        ) : (
+          <Button variant="ink"
+            onClick={() => { setRunError(null); runDataset(ds).then(() => go(ds, 'live')).catch((e) => setRunError(e.message)) }}>
+            <Play size={15} /> Run agents
+          </Button>
+        )}
       </div>
 
       {runError && (

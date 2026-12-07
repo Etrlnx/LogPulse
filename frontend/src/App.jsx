@@ -5,8 +5,9 @@ import { Empty } from './components/ui'
 import { useRoute } from './lib/hooks'
 import { useStore } from './store/useStore'
 import Overview from './views/Overview'
+import LiveRun from './views/LiveRun'
 
-const VIEWS = { overview: Overview }
+const VIEWS = { overview: Overview, live: LiveRun }
 
 export default function App() {
   const { ds, view } = useRoute()

@@ -17,3 +17,4 @@ export async function api(path, opts = {}) {
 }
 
 export const runDataset = (ds) => api(`/datasets/${ds}/run`, { method: 'POST' })
+export const stopDataset = (ds) => api(`/datasets/${ds}/stop`, { method: 'POST' })

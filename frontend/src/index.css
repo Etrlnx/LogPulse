@@ -96,6 +96,13 @@ a { color: inherit; text-underline-offset: 0.22em; text-decoration-thickness: 1p
 @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 .pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
 
+/* a handoff in flight: dashes travel along the edge */
+@keyframes edge-flow { to { stroke-dashoffset: -22; } }
+.edge-flow { animation: edge-flow 0.9s linear infinite; }
+
+@keyframes caret { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+.caret { animation: caret 1s step-end infinite; color: #3fd0bf; }
+
 @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 .sweep { animation: sweep 1.8s var(--ease-settle) infinite; }
 

@@ -118,8 +118,13 @@ export function Empty({ title, children, action }) {
   )
 }
 
+export const STATUS_COLOR = {
+  running: 'var(--color-signal)', done: 'var(--color-ink)', failed: 'var(--color-fault)',
+  stopped: 'var(--color-amber)', idle: 'var(--color-ink-3)',
+}
+
 export function Status({ status, label }) {
-  const c = { running: 'var(--color-signal)', done: 'var(--color-ink)', failed: 'var(--color-fault)', idle: 'var(--color-ink-3)' }[status] || 'var(--color-ink-3)'
+  const c = STATUS_COLOR[status] || 'var(--color-ink-3)'
   return (
     <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium" style={{ color: c }}>
       <span className={clsx('w-2 h-2 rounded-full flex-none', status === 'running' && 'pulse-dot')}
