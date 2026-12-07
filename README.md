@@ -59,6 +59,25 @@ Ingest a dataset into Parquet (after placing raw files under `data/raw/`):
 .venv/Scripts/python -m backend.ingest openstack
 ```
 
+## API
+
+```bash
+.venv/Scripts/python -m uvicorn backend.main:app --port 8000
+```
+
+| Endpoint | What it returns |
+|---|---|
+| `GET /api/datasets` | Each dataset's status, profile and headline score |
+| `POST /api/datasets/{ds}/run` | Starts the agent graph in the background |
+| `GET /api/datasets/{ds}/windows` | Per-window volume, errors, warnings and mined metrics |
+| `GET /api/datasets/{ds}/templates` | Message templates with LLM annotations and metric slots |
+| `GET /api/datasets/{ds}/anomalies[/{id}]` | Ranked anomalies; one anomaly with its raw evidence lines |
+| `GET /api/datasets/{ds}/brief` | The verified Sentinel briefing |
+| `GET /api/datasets/{ds}/evaluation` | Scores against labels (per instance, block or alert episode) |
+| `GET /api/datasets/{ds}/lines` | Raw log lines by id, time range, template or session |
+| `GET /api/audit` | Hash-chained event ledger and a chain check |
+| `WS /ws` | Recent events, then live agent steps, model calls and heartbeats |
+
 ## Stack
 
 FastAPI · LangGraph · Ollama (`qwen3.5:9b`) · Drain3 · DuckDB + Parquet · scikit-learn · React + Vite + Tailwind
