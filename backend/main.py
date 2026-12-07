@@ -187,6 +187,11 @@ def brief(ds: str):
     return store.brief(_ds(ds)) or {}
 
 
+@app.get("/api/datasets/{ds}/terrain")
+def terrain(ds: str, cols: int = Query(72, ge=12, le=200), rows: int = Query(8, ge=2, le=14)):
+    return store.terrain(_ds(ds), cols, rows)
+
+
 @app.get("/api/datasets/{ds}/lines")
 def lines(ds: str, ids: str | None = None, start: str | None = None, end: str | None = None,
           templates: str | None = None, session: str | None = None, errors: bool = False,

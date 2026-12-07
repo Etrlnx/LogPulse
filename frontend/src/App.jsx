@@ -6,6 +6,7 @@ import { useRoute } from './lib/hooks'
 import { useStore } from './store/useStore'
 import Overview from './views/Overview'
 import LiveRun from './views/LiveRun'
+import Landing from './views/Landing'
 
 const VIEWS = { overview: Overview, live: LiveRun }
 
@@ -20,15 +21,11 @@ export default function App() {
     connect()
   }, [loadDatasets, connect])
 
-  // no dataset in the URL: open the first analysed one
-  useEffect(() => {
-    if (!ds && datasets.length) {
-      const first = datasets.find((d) => d.analyzed) || datasets[0]
-      window.location.replace(`#/${first.id}/overview`)
-    }
-  }, [ds, datasets])
+  // the console scrolls from the top whenever you enter it
+  useEffect(() => { window.scrollTo(0, 0) }, [ds, view])
 
-  if (!ds) return null
+  // no dataset in the URL: the home page
+  if (!ds) return <Landing />
   const View = VIEWS[view] || Overview
   return (
     <Shell ds={ds} view={view}>

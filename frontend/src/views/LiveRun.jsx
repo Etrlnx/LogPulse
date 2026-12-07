@@ -72,7 +72,7 @@ function Edge({ d, state, retry }) {
   )
 }
 
-function AgentGraph({ ds, detectors, runEvents, runStatus }) {
+export function AgentGraph({ ds, detectors, runEvents, runStatus }) {
   const agents = useStore((s) => s.agents[ds] ?? NONE)
   const st = (k) => agents[k]?.status || 'idle'
   const dets = detectors.map((name, i) => ({ name, x: 330, y: CY - ((detectors.length * DGAP - 8) / 2) + i * DGAP }))

@@ -66,7 +66,11 @@ cd frontend && npm install    # first time
 start.bat                     # Windows: API on :8000, dashboard on :5173
 ```
 
-The dashboard is a live view of the event stream: the verified briefing with citation chips that link to their evidence, the scoreboard against labels, and the agent graph lighting up as a run progresses.
+The home page tells the story on a 3D "log terrain" built from a real dataset (time x component, height = log volume): as you scroll, the agents read the logs, learn baselines, sweep for anomalies, link early signals and pin the evidence.
+
+The dashboard is a live view of the event stream: the verified briefing with citation chips that link to their evidence, the scoreboard against labels, and a Live run screen that shows which agent is working, every handoff and decision, the model's output token by token, token use and cost, and a button to stop the run.
+
+If port 8000 is taken, run the API on another port and point the dashboard at it: `LOGPULSE_API=http://127.0.0.1:8001 npx vite`.
 
 ## API
 
@@ -83,6 +87,7 @@ The dashboard is a live view of the event stream: the verified briefing with cit
 | `GET /api/datasets/{ds}/templates` | Message templates with LLM annotations and metric slots |
 | `GET /api/datasets/{ds}/anomalies[/{id}]` | Ranked anomalies; one anomaly with its raw evidence lines |
 | `GET /api/datasets/{ds}/brief` | The verified Sentinel briefing |
+| `GET /api/datasets/{ds}/terrain` | Time x component log-volume grid with anomalies and early-signal links (home page) |
 | `GET /api/datasets/{ds}/evaluation` | Scores against labels (per instance, block or alert episode) |
 | `GET /api/datasets/{ds}/lines` | Raw log lines by id, time range, template or session |
 | `GET /api/audit` | Hash-chained event ledger and a chain check |
@@ -90,4 +95,4 @@ The dashboard is a live view of the event stream: the verified briefing with cit
 
 ## Stack
 
-FastAPI · LangGraph · Ollama (`qwen3.5:9b`) · Drain3 · DuckDB + Parquet · scikit-learn · React + Vite + Tailwind
+FastAPI · LangGraph · Ollama (`qwen3.5:9b`) · Drain3 · DuckDB + Parquet · scikit-learn · React + Vite + Tailwind · three.js (react-three-fiber) · Lenis

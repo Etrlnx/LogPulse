@@ -48,6 +48,7 @@ const BUTTON = {
   signal: 'bg-signal text-white hover:bg-[#0b6158] shadow-[0_8px_16px_-10px_rgb(14_116_105/0.7)]',
   line: 'bg-sheet text-ink border border-rule-2 hover:border-ink/45 hover:bg-white',
   quiet: 'text-ink-2 hover:text-ink hover:bg-ink/[0.05]',
+  onInk: 'text-paper border border-paper/35 hover:bg-paper/10 hover:border-paper/60',
 }
 const SIZE = { sm: 'h-8 px-3 text-[12.5px] gap-1.5', md: 'h-10 px-4 text-[13.5px] gap-2' }
 

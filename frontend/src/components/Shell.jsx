@@ -78,7 +78,7 @@ export function Shell({ ds, view, children }) {
   return (
     <div className="min-h-screen lg:grid lg:grid-cols-[236px_1fr]">
       <aside className="hidden lg:flex flex-col sticky top-0 h-screen border-r border-rule px-3 py-5 bg-paper">
-        <a href={`#/${ds}/overview`} className="px-2 no-underline"><Wordmark /></a>
+        <a href="#/" className="px-2 no-underline" title="Home"><Wordmark /></a>
         <p className="px-2 mt-1.5 text-[11.5px] text-ink-3">Predictive incident intelligence</p>
 
         <p className="px-2.5 mt-7 mb-2 text-[11px] font-medium text-ink-3">Systems</p>
@@ -110,7 +110,7 @@ export function Shell({ ds, view, children }) {
       <div className="min-w-0 flex flex-col">
         <header className="sticky top-0 z-30">
           <div className="lg:hidden flex items-center justify-between px-4 h-14 bg-paper border-b border-rule">
-            <Wordmark />
+            <a href="#/" className="no-underline"><Wordmark /></a>
           </div>
           <InstrumentBar ds={ds} />
         </header>
