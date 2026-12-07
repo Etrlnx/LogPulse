@@ -1,7 +1,9 @@
 """
 Scout: turn raw log files into one canonical, queryable table.
 
-Each dataset has an adapter that splits a raw line into canonical fields.
+Each built-in dataset has an adapter that splits a raw line into canonical
+fields. A dataset added through the upload screen has no adapter: its format
+was learned and checked by backend/learn.py, and that spec parses its lines.
 Every line's content is then reduced to a template with Drain3. Speed trick:
 tokens containing a digit are masked first and Drain3 only sees each distinct
 masked string once, so millions of lines cost thousands of Drain3 calls.
@@ -27,7 +29,8 @@ import pyarrow.parquet as pq
 from drain3 import TemplateMiner
 from drain3.template_miner_config import TemplateMinerConfig
 
-from .config import ERROR_LEVELS, RAW, WARN_LEVELS, events_glob, processed_dir
+from . import learn
+from .config import DATASETS, ERROR_LEVELS, RAW, WARN_LEVELS, events_glob, processed_dir
 
 CHUNK = 500_000
 _WS = re.compile(r"\s+")
@@ -123,8 +126,18 @@ ADAPTERS = {
 }
 
 
+def adapter(ds: str):
+    """(rows_fn, timestamp format, files_fn) for a built-in or a learned dataset."""
+    if ds in ADAPTERS:
+        return ADAPTERS[ds]
+    entry = DATASETS[ds]
+    spec = entry["spec"]
+    files = lambda: [Path(p) for p in entry["files"]]  # noqa: E731
+    return (lambda progress=None: learn.iter_rows(spec, files()), spec["ts_format"], files)
+
+
 def raw_present(ds: str) -> bool:
-    files = ADAPTERS[ds][2]()
+    files = adapter(ds)[2]()
     return all(Path(p).exists() for p in files)
 
 
@@ -132,7 +145,7 @@ def estimate_lines(ds: str) -> int:
     """Cheap line estimate from file size and a sample, for progress bars."""
     total_bytes = 0
     sample_bytes, sample_lines = 0, 0
-    for p in ADAPTERS[ds][2]():
+    for p in adapter(ds)[2]():
         total_bytes += p.stat().st_size
         with open(p, "rb") as f:
             for i, raw in enumerate(f):
@@ -179,7 +192,7 @@ SCHEMA = pa.schema([
 
 
 def ingest(ds: str, progress: Progress | None = None, max_lines: int | None = None) -> dict:
-    rows_fn, ts_fmt, _ = ADAPTERS[ds]
+    rows_fn, ts_fmt, _ = adapter(ds)
     out = processed_dir(ds) / "events"
     out.mkdir(parents=True, exist_ok=True)
     for old in out.glob("*.parquet"):
@@ -200,7 +213,10 @@ def ingest(ds: str, progress: Progress | None = None, max_lines: int | None = No
             return
         df = pd.DataFrame(buf, columns=["ts", "component", "module", "host", "level", "session_id",
                                         "content", "label", "label_detail"])
-        ts = pd.to_datetime(df["ts"], format=ts_fmt, errors="coerce")
+        if ts_fmt in ("epoch_s", "epoch_ms"):
+            ts = pd.to_datetime(pd.to_numeric(df["ts"], errors="coerce"), unit="ms" if ts_fmt == "epoch_ms" else "s")
+        else:
+            ts = pd.to_datetime(df["ts"], format=ts_fmt, errors="coerce")
         if ts.isna().any():
             # BGL rows sometimes carry only the unix second
             fallback = pd.to_datetime(pd.to_numeric(df["ts"], errors="coerce"), unit="s")

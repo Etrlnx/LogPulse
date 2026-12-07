@@ -45,6 +45,16 @@ From [Loghub](https://github.com/logpai/loghub) (see [data/README.md](data/READM
 
 Labels are used only to score the detectors. No detector reads them.
 
+### Adding a new log
+
+The three datasets above have hand-written adapters. Any other log can be added without code: the Scout learns its format (`backend/learn.py`).
+
+1. **Code first.** It tries known timestamp layouts near the start of each line (ISO, syslog, Apache, epoch and others), then classifies the header columns that follow: level words, low-cardinality component names, hosts, numbers. The rest of the line is the message. JSON-lines logs are read by key.
+2. **Model second.** If code cannot explain the lines, the local model proposes a regular expression with named groups and a timestamp format.
+3. **Checked by code.** Either proposal is tested on held-out lines from the middle and end of the file, which the proposer never saw. It is accepted only if at least 95% parse.
+
+A recurring identifier (block id, container id, job id, UUID, request id) becomes the session, so the per-session detectors run too. If there is no level column, the level is inferred from words like *error*, *exception* or *timeout*. The window size is chosen from the file's time span. Added logs have no labels, so their detections are reported but not scored.
+
 ## Setup
 
 ```bash

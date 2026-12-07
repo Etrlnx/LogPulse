@@ -176,7 +176,9 @@ async def triage(state: RunState) -> dict:
     res = await _step("triage", state, lambda: sentinel.triage(ds, state.get("candidates", [])),
                       lambda r: (f"{r['anomalies']} anomalies ranked; recall "
                                  f"{r['evaluation']['headline']['recall']}, precision "
-                                 f"{r['evaluation']['headline']['precision']}"))
+                                 f"{r['evaluation']['headline']['precision']}"
+                                 if r["evaluation"].get("headline") else
+                                 f"{r['anomalies']} anomalies ranked (no labels to score against)"))
     sev = res.get("by_severity", {})
     n_in = len(state.get("candidates", []))
     await _decide("triage", state, "ranked",

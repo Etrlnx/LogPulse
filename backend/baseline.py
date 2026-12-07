@@ -23,6 +23,9 @@ from .config import DATASETS, events_glob, processed_dir
 
 _NUM = re.compile(r"^-?\d+(?:\.\d+)?$")
 _STRIP = "[](),;\"'"
+# a number followed by one of these is a measurement ("finished in 120 ms")
+_UNITS = {"ms", "msec", "millis", "milliseconds", "s", "sec", "secs", "seconds", "us", "ns",
+          "bytes", "b", "kb", "mb", "gb", "%", "percent", "items", "rows", "records"}
 
 
 def _con() -> duckdb.DuckDBPyConnection:
@@ -67,6 +70,7 @@ def template_windows(ds: str) -> pd.DataFrame:
 def mine_metric_slots(ds: str, templates: list[dict], top: int = 80, per_template: int = 300) -> list[dict]:
     """Find numeric slots in templates that behave like measurements."""
     cand = [t for t in templates[:top] if "<*>" in t["template"]]
+    learned = bool(DATASETS[ds].get("user"))
     if not cand:
         return []
     ids = ",".join(str(t["id"]) for t in cand)
@@ -96,7 +100,9 @@ def mine_metric_slots(ds: str, templates: list[dict], top: int = 80, per_templat
             nxt = toks[pos + 1] if pos + 1 < len(toks) else ""
             keyed = prev.endswith((":", "="))
             distinct = len(set(nums))
-            if distinct < 5 or not (decimals > 0.5 or keyed):
+            # unit words count only for added logs, so the built-in datasets' scored results stay fixed
+            unit = learned and nxt.lower().rstrip(".,;") in _UNITS
+            if distinct < 5 or not (decimals > 0.5 or keyed or unit):
                 continue
             # identifiers: integers that are nearly all distinct and huge
             if decimals == 0 and distinct > 0.9 * len(nums) and np.median(np.abs(fl)) > 1e5:
@@ -113,7 +119,7 @@ def mine_metric_slots(ds: str, templates: list[dict], top: int = 80, per_templat
                 "template_id": t["id"],
                 "position": pos,
                 "name": name or f"slot {pos}",
-                "unit_hint": nxt if nxt in ("seconds", "secs", "ms", "bytes", "MB", "KB") else None,
+                "unit_hint": nxt if unit else None,
                 "rows": t["count"],
                 "sample_median": float(np.median(fl)),
                 "sample_p95": float(np.percentile(fl, 95)),
