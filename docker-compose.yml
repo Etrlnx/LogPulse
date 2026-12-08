@@ -1,0 +1,29 @@
+# docker compose up --build   ->  http://localhost:8000
+# Drop datasets in ./data/raw/<name>/ (see data/README.md); results persist in ./data.
+services:
+  ollama:
+    image: ollama/ollama
+    volumes: [ollama:/root/.ollama]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      retries: 30
+
+  # one-shot: downloads the model into the shared volume, then exits
+  model-pull:
+    image: ollama/ollama
+    depends_on: { ollama: { condition: service_healthy } }
+    environment: { OLLAMA_HOST: "http://ollama:11434" }
+    entrypoint: ["ollama", "pull", "${LOGPULSE_MODEL:-qwen3.5:9b}"]
+
+  app:
+    build: .
+    ports: ["8000:8000"]
+    depends_on: { model-pull: { condition: service_completed_successfully } }
+    environment:
+      OLLAMA_HOST: "http://ollama:11434"
+      LOGPULSE_MODEL: "${LOGPULSE_MODEL:-qwen3.5:9b}"
+    volumes: ["./data:/app/data"]
+
+volumes:
+  ollama:

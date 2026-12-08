@@ -55,7 +55,20 @@ The three datasets above have hand-written adapters. Any other log can be added 
 
 A recurring identifier (block id, container id, job id, UUID, request id) becomes the session, so the per-session detectors run too. If there is no level column, the level is inferred from words like *error*, *exception* or *timeout*. The window size is chosen from the file's time span. Added logs have no labels, so their detections are reported but not scored.
 
-## Setup
+## Run with Docker
+
+The image packs the API and the built dashboard; Compose also starts Ollama and pulls the model. No local Python, Node or Ollama needed.
+
+```bash
+docker compose up --build        # then open http://localhost:8000
+```
+
+- **Smaller machine:** pick a lighter model, e.g. `LOGPULSE_MODEL=qwen3:4b docker compose up --build` (PowerShell: `$env:LOGPULSE_MODEL="qwen3:4b"` first).
+- **NVIDIA GPU:** `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build`.
+- **Pipeline commands** run in the same container: `docker compose run --rm app python -m backend.pipeline openstack`.
+- `./data` is mounted into the container, so processed data and caches persist between runs. Datasets are not in the image: see [instructions.md](instructions.md).
+
+## Setup (without Docker)
 
 ```bash
 python -m venv .venv
