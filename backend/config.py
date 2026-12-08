@@ -20,6 +20,7 @@ DATASETS: dict[str, dict] = {
         "kind": "Cloud infrastructure (Nova: api, compute, scheduler)",
         "window": "1 minute",
         "window_s": 60,
+        "rolling_windows": 5,
         "label_kind": "Injected failures on 4 VM instances (session labels)",
         "session_name": "instance",
         # words that mark a message as being *about* the session entity
@@ -35,6 +36,7 @@ DATASETS: dict[str, dict] = {
         "kind": "Supercomputer (Blue Gene/L, LLNL)",
         "window": "1 hour",
         "window_s": 3600,
+        "rolling_windows": 6,
         "label_kind": "Alert category per line (first column)",
         "session_name": None,
         "description": (
@@ -48,6 +50,7 @@ DATASETS: dict[str, dict] = {
         "kind": "Distributed file system (Hadoop, 200+ nodes)",
         "window": "5 minutes",
         "window_s": 300,
+        "rolling_windows": 3,
         "label_kind": "Normal / anomaly per block (session labels)",
         "session_name": "block",
         "session_markers": ["blk_", "block"],
