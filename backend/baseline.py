@@ -50,6 +50,19 @@ def windows(ds: str) -> pd.DataFrame:
     """).fetchdf()
     return df
 
+def add_rolling(win: pd.DataFrame, ds: str) -> pd.DataFrame:
+    """Sum of the last N windows for every window (N = rolling_windows in config).
+
+    Time-based, so silent windows (no rows) count as zero without inserting rows:
+    existing columns and window count stay exactly the same.
+    """
+    n = DATASETS[ds].get("rolling_windows", 5)
+    span = f"{n * DATASETS[ds]['window_s']}s"
+    win = win.sort_values("w").reset_index(drop=True)
+    r = win.set_index("w")[["n", "err", "warn"]].rolling(span).sum()
+    for c in ["n", "err", "warn"]:
+        win[f"{c}_roll"] = r[c].to_numpy()
+    return win
 
 def component_windows(ds: str) -> pd.DataFrame:
     w = DATASETS[ds]["window"]
@@ -151,7 +164,7 @@ def build(ds: str, metrics_to_series: int = 4) -> dict:
     out = processed_dir(ds)
     templates = json.loads((out / "templates.json").read_text(encoding="utf-8"))
 
-    win = windows(ds)
+    win = add_rolling(windows(ds), ds)
     slots = mine_metric_slots(ds, templates)
     for s in slots[:metrics_to_series]:
         ser = metric_series(ds, s).rename(columns={"mean": f"{s['id']}_mean", "p95": f"{s['id']}_p95",
